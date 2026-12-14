@@ -8,6 +8,7 @@
  * Controls (top-right overlay): new run, step, auto/pause, speed 1x/2x/5x/10x/max.
  */
 import { globalScene } from "#app/global-scene";
+import { activeOverrides } from "#app/overrides";
 import { getGameMode } from "#app/game-mode";
 import { settings } from "#app/global-settings-manager";
 import { speciesDataRegistry } from "#app/global-species-data-registry";
@@ -103,6 +104,7 @@ class Agent {
       #prai-panel .pbar span { display: block; height: 100%; background: #6ea8ff; border-radius: 3px; }
       #prai-panel li.pick .pbar span { background: #ffd23f; }
       #prai-panel .pct { font-size: 11px; }
+      #prai-panel .note { margin-top: 10px; font-size: 12px; color: #9aa3b8; }
       #prai-panel .runs { margin-top: 8px; color: #9aa3b8; font-size: 12px; }
     `;
     document.head.appendChild(css);
@@ -158,7 +160,10 @@ class Agent {
 
     this.panel = document.createElement("div");
     this.panel.id = "prai-panel";
-    this.panel.innerHTML = `<h4>AI</h4><div>"새 게임"을 누르면 AI가 플레이를 시작해요.</div>`;
+    this.panel.innerHTML = `<h4>AI</h4><div>"새 게임"을 누르면 AI가 플레이를 시작해요.</div>
+      <div class="note">지금 AI는 학습된 모델이 아니라 간단한 규칙(기대 데미지가 가장 큰 기술 등)으로 움직이는 기본 정책이에요.
+      스스로 판단하고 설명하는 언어 모델을 학습 중이고, 끝나면 이 자리에 붙어요.</div>
+      <div class="note">비공식 비상업 팬 프로젝트 · 게임: PokeRogue (pagefaultgames, AGPL-3.0)</div>`;
     document.body.appendChild(this.panel);
     setTimeout(() => { globalScene.game.scale.refresh(); window.dispatchEvent(new Event("resize")); }, 50);
 
@@ -241,6 +246,9 @@ class Agent {
   }
 
   private pickWeight: number | undefined;
+  private stopTeaching = false;
+  private stuckSig = "";
+  private stuckSince = 0;
   private pickSource: "model" | "rule" | undefined;
 
   private renderPanel(d: Decision, pick: number, reason: string, probs?: number[], source?: "model" | "rule") {
@@ -258,7 +266,7 @@ class Agent {
     const esc = (s: string) => s.replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]!);
     const wave = globalScene.currentBattle?.waveIndex ?? "-";
     this.panel.innerHTML = `
-      <h4>웨이브 ${wave} · ${kindLabel[d.kind] ?? d.kind}</h4>
+      <h4>웨이브 ${wave} · ${kindLabel[d.kind] ?? d.kind} · 규칙 기반 AI</h4>
       <div class="chosen">▶ ${esc(d.actions[pick]?.label ?? "")}</div>
       <div class="why">${esc(reason)}</div>
       ${probs ? `<div class="psrc">${source === "model" ? "모델 출력 확률" : "규칙 점수 비중 (확률 아님)"}</div>` : ""}
@@ -325,9 +333,25 @@ class Agent {
       return;
     }
 
+    // Follow-up to "don't learn": confirm "stop teaching?" instead of treating it as a new learn-move decision.
+    if (this.stopTeaching) {
+      if (phaseName !== "LearnMovePhase") {
+        this.stopTeaching = false;
+      } else if (ui.mode === UiMode.CONFIRM && (handler as any)?.active) {
+        this.stopTeaching = false;
+        (handler as any).setCursor(0);
+        (handler as any).processInput(Button.ACTION);
+        return;
+      }
+    }
     const d = detectDecision();
     // The one-time intro (gender question) is answered automatically so a fresh browser can start.
     const intro = phaseName === "SelectGenderPhase";
+    if (!d && this.auto && !this.ended) {
+      this.watchdog(phaseName, ui, handler);
+    } else {
+      this.stuckSig = "";
+    }
     if (!d || (!this.auto && this.stepTokens <= 0 && !intro)) {
       return;
     }
@@ -350,6 +374,23 @@ class Agent {
       this.hideBox();
       this.busy = false;
     }
+  }
+
+  /** Auto mode safety net: if the game sits in a state the agent does not recognize while it is waiting
+   * for a button press (e.g. a level-up stats panel), press A after a few seconds instead of stalling. */
+  private watchdog(phaseName: string, ui: any, handler: any) {
+    const sig = `${phaseName}|${UiMode[ui.mode]}|${handler?.constructor?.name}`;
+    if (sig !== this.stuckSig) {
+      this.stuckSig = sig;
+      this.stuckSince = Date.now();
+      return;
+    }
+    if (Date.now() - this.stuckSince < 4000) {
+      return;
+    }
+    this.stuckSince = Date.now();
+    console.warn("[pokerogue-ai] no decision for 4s, pressing A:", sig, "awaiting:", handler?.awaitingActionInput);
+    handler?.processInput?.(Button.ACTION);
   }
 
   private think(): Promise<void> {
@@ -456,13 +497,8 @@ class Agent {
           await this.think();
           s.processInput(Button.ACTION);
         } else {
-          // "Stop teaching?" -> yes
-          await waitFor(() => ui.mode === UiMode.CONFIRM || ui.mode === UiMode.MESSAGE);
-          if (ui.mode === UiMode.CONFIRM) {
-            const c = ui.getHandler() as any;
-            c.setCursor(0);
-            c.processInput(Button.ACTION);
-          }
+          // The game now asks "stop teaching X?" after a message; the loop answers yes to that prompt.
+          this.stopTeaching = true;
         }
         return;
       }
@@ -510,6 +546,14 @@ class Agent {
     // initBattle appends to the party, so drop anything left from an earlier run.
     for (const p of scene.getPlayerParty().splice(0)) {
       p.destroy();
+    }
+    // Debug: ?praiWave=9&praiLevel=30 starts later in the run (for testing biome changes etc.).
+    const q = new URLSearchParams(location.search);
+    if (q.has("praiWave")) {
+      (activeOverrides as any).STARTING_WAVE_OVERRIDE = Number(q.get("praiWave"));
+    }
+    if (q.has("praiLevel")) {
+      (activeOverrides as any).STARTING_LEVEL_OVERRIDE = Number(q.get("praiLevel"));
     }
     const starters = makeStarters([SpeciesId.BULBASAUR, SpeciesId.CHARMANDER, SpeciesId.SQUIRTLE]);
     scene.seed = Math.random().toString(36).slice(2, 12);
@@ -758,6 +802,23 @@ export function installAgent(): void {
     const agent = new Agent();
     agent.install();
     (window as any).__praiAgent = agent;
+    (window as any).__praiState = () => {
+      const ui = globalScene.ui as any;
+      const h = ui?.getHandler();
+      return {
+        phase: globalScene.phaseManager.getCurrentPhase()?.phaseName,
+        mode: UiMode[ui?.mode],
+        handler: h?.constructor?.name,
+        awaiting: h?.awaitingActionInput,
+        frame: globalScene.game.loop.frame,
+        busy: agent.busy,
+        tweens: (globalScene.tweens as any).getTweens?.().length,
+        timers: (globalScene.time as any)._active?.length,
+        onAction: Boolean(h?.onActionInput),
+        text: h?.message?.text?.slice?.(0, 60),
+        battleAnim: (globalScene as any).moveAnimations,
+      };
+    };
   };
   start();
 }

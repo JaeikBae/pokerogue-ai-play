@@ -22,7 +22,11 @@ cp -r dist/. "$OUT"/
 find "$OUT" -name "*.map" -delete
 rm -f "$OUT/images/intro_dark.mp4"
 if [[ $WITH_AUDIO == 0 ]]; then
-  rm -rf "$OUT/audio/bgm"
+  # Drop background music, but keep the short jingles the game waits on: PartyHealPhase (after waves
+  # 10, 20, ...) only continues when bw/heal finishes playing, so without it the screen stays black.
+  find "$OUT/audio/bgm" -type f ! -path "*/bw/heal.*" ! -path "*/bw/evolution.*" \
+    ! -path "*/bw/evolution_fanfare.*" ! -path "*/bw/minor_fanfare.*" -delete
+  find "$OUT/audio/bgm" -type d -empty -delete
 fi
 python3 "$ROOT/scripts/make_logos.py" "$OUT" "$OUT/fonts/pkmnems.ttf"
 REF="$(git rev-parse HEAD)"

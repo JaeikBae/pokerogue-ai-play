@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Static build of PokeRogue + the AI overlay for GitHub Pages (agent always on, no login, no server).
+#   scripts/build-pages.sh [out_dir] [--with-audio]
+# - Logos marked NO-REUSE in the asset repo are replaced with plain fan-project logos; the intro video is dropped.
+# - Background music is left out by default (382 MB, mostly fair-use files); sound effects and cries stay.
+#   Pass --with-audio to keep the music too.
+# - Source maps are removed. A NOTICE with attribution and source links is written.
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+OUT="${1:-$ROOT/runs/pages}"
+WITH_AUDIO=0
+[[ "${2:-}" == "--with-audio" || "${1:-}" == "--with-audio" ]] && WITH_AUDIO=1
+[[ "$OUT" == "--with-audio" ]] && OUT="$ROOT/runs/pages"
+
+"$ROOT/scripts/patch-client.sh"
+cd "$ROOT/pokerogue"
+rm -rf dist
+VITE_PRAI_ALWAYS=1 npx vite build --mode app
+rm -rf "$OUT"
+mkdir -p "$OUT"
+cp -r dist/. "$OUT"/
+find "$OUT" -name "*.map" -delete
+rm -f "$OUT/images/intro_dark.mp4"
+if [[ $WITH_AUDIO == 0 ]]; then
+  rm -rf "$OUT/audio/bgm"
+fi
+python3 "$ROOT/scripts/make_logos.py" "$OUT" "$OUT/fonts/pkmnems.ttf"
+REF="$(git rev-parse HEAD)"
+cat > "$OUT/NOTICE.txt" <<NOTICE
+PokeRogue AI - unofficial, non-commercial fan project.
+
+Game: PokeRogue by pagefaultgames and contributors (https://github.com/pagefaultgames/pokerogue),
+commit $REF, licensed AGPL-3.0-only. Game assets from https://github.com/pagefaultgames/pokerogue-assets
+under their stated licenses (mostly CC-BY-NC-SA-4.0). PokeRogue logos are not included.
+AI overlay and training code: https://github.com/JaeikBae/pokerogue-ai (AGPL-3.0).
+Pokemon and related names are trademarks of their respective owners. Not affiliated with or endorsed by them.
+NOTICE
+touch "$OUT/.nojekyll"
+du -sh "$OUT"
+echo "pages build ready in $OUT"

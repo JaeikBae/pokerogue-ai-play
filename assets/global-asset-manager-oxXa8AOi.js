@@ -1,0 +1,1 @@
+import{n as e,r as t}from"./global-asset-manager-DYR7WBaR.js";t();export{e as initGlobalAssetManager};

@@ -1,0 +1,1 @@
+import{n as e,t}from"./loading-scene-nSyfo2in.js";e();export{t as LoadingScene};

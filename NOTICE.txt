@@ -1,0 +1,7 @@
+PokeRogue AI - unofficial, non-commercial fan project.
+
+Game: PokeRogue by pagefaultgames and contributors (https://github.com/pagefaultgames/pokerogue),
+commit 2a0dcdb0ae664dfea4496fa9b87dc17e296215b5, licensed AGPL-3.0-only. Game assets from https://github.com/pagefaultgames/pokerogue-assets
+under their stated licenses (mostly CC-BY-NC-SA-4.0). PokeRogue logos are not included.
+AI overlay and training code: https://github.com/JaeikBae/pokerogue-ai (AGPL-3.0).
+Pokemon and related names are trademarks of their respective owners. Not affiliated with or endorsed by them.

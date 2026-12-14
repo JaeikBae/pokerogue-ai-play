@@ -2,15 +2,15 @@
 # Static build of PokeRogue + the AI overlay for GitHub Pages (agent always on, no login, no server).
 #   scripts/build-pages.sh [out_dir] [--with-audio]
 # - Logos marked NO-REUSE in the asset repo are replaced with plain fan-project logos; the intro video is dropped.
-# - Background music is left out by default (382 MB, mostly fair-use files); sound effects and cries stay.
-#   Pass --with-audio to keep the music too (re-encoded to 80 kbps).
+# - Background music is re-encoded to 80 kbps (382 -> ~167 MB). Pass --no-audio to leave it out
+#   (sound effects, cries and the heal/evolution jingles the game waits on always stay).
 # - Source maps are removed. A NOTICE with attribution and source links is written.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="${1:-$ROOT/runs/pages}"
-WITH_AUDIO=0
-[[ "${2:-}" == "--with-audio" || "${1:-}" == "--with-audio" ]] && WITH_AUDIO=1
-[[ "$OUT" == "--with-audio" ]] && OUT="$ROOT/runs/pages"
+WITH_AUDIO=1
+[[ "${2:-}" == "--no-audio" || "${1:-}" == "--no-audio" ]] && WITH_AUDIO=0
+[[ "$OUT" == "--no-audio" || "$OUT" == "--with-audio" ]] && OUT="$ROOT/runs/pages"
 
 "$ROOT/scripts/patch-client.sh"
 cd "$ROOT/pokerogue"

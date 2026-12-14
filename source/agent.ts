@@ -131,6 +131,9 @@ class Agent {
       #prai-status[data-state="err"] { color: var(--bad); }
       #prai-box { position: fixed; z-index: 9998; border: 3px solid #ffd23f; border-radius: 6px; pointer-events: none;
         box-shadow: 0 0 0 2px rgba(0,0,0,.55), 0 0 18px rgba(255,210,63,.65); display: none; transition: all .12s ease; }
+      #prai-box.preview { border-style: dashed; animation: prai-pulse .9s ease-in-out infinite alternate; }
+      #prai-tag.preview { background: #1b2233; color: #ffd23f; border: 1px solid #ffd23f; }
+      @keyframes prai-pulse { from { box-shadow: 0 0 0 2px rgba(0,0,0,.55), 0 0 6px rgba(255,210,63,.35); } to { box-shadow: 0 0 0 2px rgba(0,0,0,.55), 0 0 20px rgba(255,210,63,.8); } }
       #prai-tag { position: fixed; z-index: 9999; pointer-events: none; display: none; max-width: 420px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
         background: #ffd23f; color: #1a1400; font: 600 13px system-ui, "Malgun Gothic", sans-serif; padding: 4px 8px;
         border-radius: 5px; box-shadow: 0 2px 8px rgba(0,0,0,.45); }
@@ -360,7 +363,9 @@ class Agent {
     this.refreshState();
   }
 
-  private showBox(box: Box | null, tag: string) {
+  private showBox(box: Box | null, tag: string, preview = false) {
+    this.boxEl.classList.toggle("preview", preview);
+    this.tagEl.classList.toggle("preview", preview);
     const c = this.getCanvas();
     if (!box || !c) {
       this.hideBox();
@@ -396,6 +401,8 @@ class Agent {
   private stopTeaching = false;
   private stuckSig = "";
   private previewSig = "";
+  private previewTarget: { d: Decision; action: LegalAction } | null = null;
+  private previewAt = 0;
   private stuckSince = 0;
   private pickSource: "model" | "rule" | undefined;
 
@@ -639,7 +646,10 @@ class Agent {
       this.stuckSig = "";
     }
     if (!d) {
-      this.previewSig = "";
+      if (this.previewSig) {
+        this.previewSig = "";
+        this.hideBox();
+      }
       return;
     }
     // Step mode: show what the AI is about to do first; "⏭ 한 단계" then carries it out.
@@ -654,6 +664,14 @@ class Agent {
         note.textContent = `다음 행동 미리보기: "${d.actions[c.index].label}" · ⏭ 한 단계를 누르면 실행해요`;
         this.decEl.prepend(note);
         this.setStatus(`웨이브 ${globalScene.currentBattle?.waveIndex ?? "-"} · 실행 대기 중`);
+        // Point at it on the game screen too (dashed box), before anything is pressed.
+        this.previewTarget = { d, action: d.actions[c.index] };
+        this.showPreviewBox(true);
+        this.previewAt = Date.now();
+      } else if (this.previewTarget && Date.now() - this.previewAt > 250) {
+        // Menus slide in: keep the box on the element while it moves (no cursor moves, so no cursor sounds).
+        this.previewAt = Date.now();
+        this.showPreviewBox(false);
       }
       return;
     }
@@ -709,7 +727,74 @@ class Agent {
 
   // #region acting through the real UI
 
+  /** Step mode: box the element the next step will press, on the screen that is showing now. moveCursor puts
+   * the game's own cursor there too (done once per decision). The first screen of a multi-screen action is
+   * boxed (e.g. "싸운다" for a move); the tag names the final choice. */
+  private showPreviewBox(moveCursor: boolean) {
+    const t = this.previewTarget;
+    if (!t) {
+      return;
+    }
+    const { d, action } = t;
+    const h = globalScene.ui.getHandler() as any;
+    const [kind, arg] = action.id.split(":");
+    const n = Number(arg);
+    const cur = (i: number) => {
+      if (moveCursor) {
+        h.setCursor?.(i);
+      }
+    };
+    let box: Box | null = null;
+    try {
+      switch (d.kind) {
+        case "command": {
+          const idx = kind === "move" || kind === "struggle" ? Command.FIGHT : kind === "ball" ? Command.BALL : Command.POKEMON;
+          cur(idx);
+          box = commandTextBounds(h, idx);
+          break;
+        }
+        case "target": {
+          cur(n);
+          box = boundsOf([...globalScene.getPlayerField(), ...globalScene.getEnemyField()].find(f => f.getBattlerIndex() === n));
+          break;
+        }
+        case "faint_switch":
+        case "release":
+        case "item_target":
+          if (kind !== "cancel") {
+            cur(n);
+            box = boundsOf(h.partySlots?.[n]);
+          }
+          break;
+        case "reward":
+          if (kind !== "skip") {
+            if (moveCursor) {
+              h.setRowCursor?.(1);
+            }
+            cur(n);
+            box = rewardBounds(h.options?.[n]);
+          }
+          break;
+        case "learn_move": {
+          const row = kind !== "skip" ? 0 : 1;
+          cur(row);
+          box = optionRowBounds(h, row);
+          break;
+        }
+        case "confirm":
+        case "option":
+          cur(n);
+          box = kind === "me" ? boundsOf(h.optionsContainer?.list?.[n]) : optionRowBounds(h, n);
+          break;
+      }
+    } catch {
+      box = null;
+    }
+    this.showBox(box, `다음 ▶ ${action.label.split(":")[0]} · ⏭ 누르면 실행`, true);
+  }
+
   private async perform(d: Decision, action: LegalAction, reason: string) {
+    this.previewTarget = null;
     const ui = globalScene.ui;
     const [kind, arg, extra] = action.id.split(":");
     const n = Number(arg);

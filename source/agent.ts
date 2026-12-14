@@ -64,8 +64,8 @@ interface Box {
 
 class Agent {
   auto = false;
-  /** Human plays; the AI only shows its recommendation for each decision. */
-  assist = false;
+  /** After a ⏭ step (or a new run), messages keep advancing until the next decision shows up. */
+  stepFlow = false;
   stepTokens = 0;
   speed = 1;
   busy = false;
@@ -96,8 +96,6 @@ class Agent {
     const fromUrl = qs ? GAME_SPEEDS.findIndex(x => x.label === `${qs}×`) : -1;
     const g = fromUrl >= 0 ? fromUrl : Number(localStorage.getItem("praiGameSpeed") ?? 1);
     this.setGameSpeed(g >= 0 && g < GAME_SPEEDS.length ? g : 1);
-    const qm = new URLSearchParams(location.search).get("praiMode");
-    this.setAssist((qm ?? localStorage.getItem("praiMode")) === "assist");
     setInterval(() => this.loop(), 40);
     // Never leave an action box on a screen that has moved on (e.g. the learn-move confirm box over the
     // following "어느 기술을 잊게 하고싶은가?" message, where it would sit on the HP bar).
@@ -281,9 +279,6 @@ class Agent {
       r.appendChild(seg);
       return seg;
     };
-    const modeSeg = segRow("플레이");
-    btn(modeSeg, "AI가 플레이", () => this.setAssist(false), "AI가 직접 플레이 (자동 / 한 단계)").dataset.mode = "ai";
-    btn(modeSeg, "내가 플레이 + AI 추천", () => this.setAssist(true), "직접 플레이하고, 결정마다 AI 추천과 이유를 봐요").dataset.mode = "assist";
     const aiSeg = segRow("AI 속도");
     SPEEDS.forEach((s, i) => {
       const b = btn(aiSeg, s.label, () => this.setSpeed(i), `AI 판단 속도 ${s.label}`);
@@ -344,7 +339,7 @@ class Agent {
     document.addEventListener(
       "keydown",
       e => {
-        if (e.key === "ArrowRight" && e.shiftKey && !this.assist) {
+        if (e.key === "ArrowRight" && e.shiftKey) {
           e.preventDefault();
           e.stopPropagation();
           this.step();
@@ -371,33 +366,7 @@ class Agent {
     (settings.general as any).gameSpeed = GAME_SPEEDS[i].value;
   }
 
-  /** Switch between the AI playing and the human playing with the AI's recommendation shown. */
-  private setAssist(on: boolean) {
-    this.assist = on;
-    localStorage.setItem("praiMode", on ? "assist" : "ai");
-    if (on && this.auto) {
-      this.toggleAuto();
-    }
-    this.stepTokens = 0;
-    this.previewSig = "";
-    this.previewTarget = null;
-    this.hideBox();
-    this.overlay.querySelectorAll<HTMLButtonElement>("button[data-mode]").forEach(b => {
-      b.classList.toggle("on", (b.dataset.mode === "assist") === on);
-    });
-    for (const id of ["prai-step", "prai-auto"]) {
-      const b = document.getElementById(id) as HTMLButtonElement | null;
-      if (b) {
-        b.disabled = on;
-      }
-    }
-    this.setStatus(on ? "직접 플레이 중 · 결정마다 AI 추천을 보여줘요" : "AI 플레이 모드");
-  }
-
   private toggleAuto() {
-    if (this.assist) {
-      return;
-    }
     this.auto = !this.auto;
     const b = document.getElementById("prai-auto")!;
     b.textContent = this.auto ? "⏸ 일시정지" : "▶ 자동";
@@ -406,9 +375,6 @@ class Agent {
   }
 
   private step() {
-    if (this.assist) {
-      return;
-    }
     this.stepTokens = 1;
   }
 
@@ -466,6 +432,7 @@ class Agent {
     this.previewTarget = null;
     this.hideBox();
     this.stepTokens = 0;
+    this.stepFlow = false;
     this.stopTeaching = false;
     this.wantNewRun = true;
     this.ended = false;
@@ -750,16 +717,16 @@ class Agent {
       this.stepTokens = 0;
     }
 
-    if (this.assist) {
-      this.assistTick(phaseName);
-      return;
-    }
+    // The AI presses buttons only while auto play runs or a ⏭ step is under way; otherwise the human
+    // plays and the AI just keeps showing its recommendation for whatever screen is up.
+    const stepping = this.auto || this.stepTokens > 0 || this.stepFlow;
+    const intro = phaseName === "SelectGenderPhase";
 
     // "Press A to continue" messages: advance at the chosen pace.
     if (
       (ui.mode === UiMode.MESSAGE || ui.mode === UiMode.EVOLUTION_SCENE || ui.mode === UiMode.EGG_HATCH_SCENE)
       && handler?.awaitingActionInput
-      && (this.auto || this.stepTokens > 0 || phaseName !== "TitlePhase")
+      && stepping
     ) {
       if (Date.now() - this.lastMsgAt >= SPEEDS[this.speed].msg) {
         this.lastMsgAt = Date.now();
@@ -779,56 +746,30 @@ class Agent {
         return;
       }
     }
+    if (!stepping && !intro) {
+      this.recommendTick(phaseName);
+      return;
+    }
     const d = detectDecision();
     // The one-time intro (gender question) is answered automatically so a fresh browser can start.
-    const intro = phaseName === "SelectGenderPhase";
-    if (!d && this.auto && !this.ended) {
+    if (!d && (this.auto || this.stepFlow) && !this.ended) {
       this.watchdog(phaseName, ui, handler);
     } else {
       this.stuckSig = "";
     }
     if (!d) {
-      // Step mode, human opened a submenu of the previewed decision: keep pointing at the pick there.
-      if (!this.auto && this.previewTarget && phaseName === this.previewTarget.d.phase) {
-        if (Date.now() - this.previewAt > 200) {
-          this.previewAt = Date.now();
-          this.showPreviewBox(false);
-        }
-        return;
-      }
-      if (this.previewSig || this.previewTarget) {
-        this.previewSig = "";
-        this.previewTarget = null;
-        this.hideBox();
-      }
       return;
     }
-    // Step mode: show what the AI is about to do first; "⏭ 한 단계" then carries it out.
+    // A ⏭ step ends at the next decision: show the recommendation there and wait (next tick).
     if (!this.auto && this.stepTokens <= 0 && !intro) {
-      const sig = `${phaseName}|${d.kind}|${d.actions.map(a => a.id).join(",")}`;
-      if (sig !== this.previewSig) {
-        this.previewSig = sig;
-        const c = greedyChoice(d);
-        this.renderPanel(d, c.index, c.reason, c.probs, c.probSource, true, c.forecast);
-        const note = document.createElement("div");
-        note.className = "prai-preview";
-        note.textContent = `다음 행동: "${d.actions[c.index].label}"`;
-        this.decEl.prepend(note);
-        this.setStatus(`웨이브 ${globalScene.currentBattle?.waveIndex ?? "-"} · 다음 행동 미리보기`);
-        // Point at it on the game screen too (dashed box), before anything is pressed.
-        this.previewTarget = { d, action: d.actions[c.index], reason: c.reason, mode: globalScene.ui.mode };
-        this.showPreviewBox(true);
-        this.previewAt = Date.now();
-      } else if (this.previewTarget && Date.now() - this.previewAt > 250) {
-        // Menus slide in: keep the box on the element while it moves (no cursor moves, so no cursor sounds).
-        this.previewAt = Date.now();
-        this.showPreviewBox(false);
-      }
+      this.stepFlow = false;
       return;
     }
     this.previewSig = "";
+    this.previewTarget = null;
     if (!intro) {
       this.stepTokens = Math.max(0, this.stepTokens - 1);
+      this.stepFlow = !this.auto;
     }
     this.busy = true;
     try {
@@ -882,12 +823,12 @@ class Agent {
    * the game's own cursor there too (done once per decision). The first screen of a multi-screen action is
    * boxed (e.g. "싸운다" for a move); the tag names the final choice. */
   /**
-   * Assist mode: the human presses every button. Each time a new decision shows up (also a new turn with the
+   * Whenever the AI is not pressing (auto off, between steps), the human may play. Each time a new decision shows up (also a new turn with the
    * same options) the AI's pick is computed once and pointed at, without touching the game's cursor. While the
    * human is inside the sub-menus of a battle command (fight / party / ball), the recommendation stays and the
    * box moves to the matching entry there; it clears once the game moves on to something that is no decision.
    */
-  private assistTick(phaseName: string) {
+  private recommendTick(phaseName: string) {
     const ui = globalScene.ui;
     let d = phaseName === "SelectGenderPhase" ? null : detectDecision(false);
     // Human went straight into the move / party / ball menu of a new turn: still recommend for this turn.
@@ -901,13 +842,13 @@ class Agent {
       if (sig !== this.previewSig) {
         this.previewSig = sig;
         const c = greedyChoice(d);
-        this.renderPanel(d, c.index, c.reason, c.probs, c.probSource, false, c.forecast);
+        this.renderPanel(d, c.index, c.reason, c.probs, c.probSource, true, c.forecast);
         const note = document.createElement("div");
         note.className = "prai-preview";
         note.textContent = `AI 추천: "${d.actions[c.index].label}"`;
         this.decEl.prepend(note);
         this.previewTarget = { d, action: d.actions[c.index], reason: c.reason, mode: globalScene.ui.mode };
-        this.setStatus(`웨이브 ${globalScene.currentBattle?.waveIndex ?? "-"} · 직접 플레이 중`);
+        this.setStatus(`웨이브 ${globalScene.currentBattle?.waveIndex ?? "-"} · AI 추천 (⏭ 한 단계 / 직접 선택)`);
         this.previewAt = 0;
       }
     } else {
@@ -1201,10 +1142,10 @@ class Agent {
     scene.phaseManager.pushNew("EncounterPhase", false);
     selectStarterPhase.initBattle(starters as any);
     this.setStatus("새 게임 시작");
-    if (this.assist) {
-      this.decEl.innerHTML = `<h4>AI 판단</h4><div class="hint">직접 플레이하세요. 결정마다 AI 추천과 이유가 여기와 게임 화면에 떠요.</div>`;
-    } else if (!this.auto && this.stepTokens === 0) {
-      this.decEl.innerHTML = `<h4>AI 판단</h4><div class="hint">"⏭ 한 단계" 또는 "▶ 자동"을 누르세요.</div>`;
+    // Messages of the new run's start advance by themselves up to the first decision.
+    this.stepFlow = !this.auto;
+    if (!this.auto && this.stepTokens === 0) {
+      this.decEl.innerHTML = `<h4>AI 판단</h4><div class="hint">결정마다 AI 추천과 이유가 여기와 게임 화면에 떠요. "⏭ 한 단계" / "▶ 자동"으로 AI에게 맡기거나 직접 선택하세요.</div>`;
     }
   }
 

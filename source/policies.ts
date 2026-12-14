@@ -13,6 +13,8 @@ const typeKo = (t: PokemonType) => TYPE_KO[PokemonType[t]] ?? PokemonType[t];
 
 export interface PolicyChoice {
   index: number;
+  /** The policy's forecast for this run: final wave and chance to clear wave 200 (language model only). */
+  forecast?: { wave: number; clear: number };
   /** Why this action was chosen, in plain words (shown in the viewer). */
   reason: string;
   /**

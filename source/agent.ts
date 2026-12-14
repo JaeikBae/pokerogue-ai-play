@@ -12,6 +12,9 @@ import { AudioManager } from "#audio/audio-manager";
 import { activeOverrides } from "#app/overrides";
 import { getGameMode } from "#app/game-mode";
 import { settings } from "#app/global-settings-manager";
+import { getBiomeName } from "#utils/common";
+import { PokemonType } from "#enums/pokemon-type";
+import { StatusEffect } from "#enums/status-effect";
 import { speciesDataRegistry } from "#app/global-species-data-registry";
 import { allMoves } from "#data/data-lists";
 import { Button } from "#enums/buttons";
@@ -69,6 +72,12 @@ class Agent {
   private boxEl!: HTMLDivElement;
   private tagEl!: HTMLDivElement;
   private panel!: HTMLDivElement;
+  private battleEl!: HTMLDivElement;
+  private decEl!: HTMLDivElement;
+  private histEl!: HTMLOListElement;
+  private runsEl!: HTMLDivElement;
+  private history: { wave: number | string; kind: string; label: string; pct: number | null }[] = [];
+  private lastBattleHtml = "";
   private statusEl!: HTMLSpanElement;
   private canvas: HTMLCanvasElement | null = null;
   private wantNewRun = false;
@@ -83,6 +92,7 @@ class Agent {
     const g = fromUrl >= 0 ? fromUrl : Number(localStorage.getItem("praiGameSpeed") ?? 1);
     this.setGameSpeed(g >= 0 && g < GAME_SPEEDS.length ? g : 1);
     setInterval(() => this.loop(), 40);
+    setInterval(() => this.renderBattle(), 400);
     window.addEventListener("resize", () => this.hideBox());
   }
 
@@ -91,103 +101,157 @@ class Agent {
   private buildUi() {
     const css = document.createElement("style");
     css.textContent = `
-      body { padding-right: 380px !important; background: #0b0d12; }
-      #prai-bar { position: fixed; top: 10px; right: 10px; width: 360px; box-sizing: border-box; z-index: 9999; display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
-        background: rgba(12,14,20,.82); padding: 8px 10px; border-radius: 10px; font: 13px system-ui, "Malgun Gothic", sans-serif;
-        color: #e8ebf2; box-shadow: 0 4px 16px rgba(0,0,0,.4); }
-      #prai-bar button { font: inherit; color: #e8ebf2; background: #262c3a; border: 1px solid #3a4256; border-radius: 6px;
-        padding: 4px 9px; cursor: pointer; }
-      #prai-bar button:hover { border-color: #6ea8ff; }
-      #prai-bar .lbl { font-size: 11px; color: #8b93a7; }
-      #prai-bar button.on { background: #6ea8ff; color: #0b1020; border-color: #6ea8ff; font-weight: 700; }
-      .prai-preview { background: #2b2a14; border: 1px solid #6b6420; color: #ffe27a; border-radius: 6px; padding: 6px 8px; margin-bottom: 8px; font-size: 12px; }
-      #prai-bar .br { flex-basis: 100%; height: 0; }
-      #prai-bar .lbl { width: 56px; }
-      #prai-bar .sep { width: 1px; height: 20px; background: #3a4256; margin: 0 2px; }
-      #prai-status { color: #9aa3b8; font-size: 12px; margin-left: 4px; width: 100%; }
+      body { padding-right: 396px !important; background: #0b0d12; }
+      #prai-bar, #prai-panel { --bg: rgba(18,22,32,.94); --well: #0d1118; --line: #283043; --fg: #e8ebf2; --mut: #8b93a7;
+        --acc: #6ea8ff; --pick: #ffd23f; --ok: #4ade80; --bad: #f87171;
+        font: 13px/1.45 system-ui, "Malgun Gothic", "Apple SD Gothic Neo", sans-serif; color: var(--fg); box-sizing: border-box; }
+      #prai-bar *, #prai-panel * { box-sizing: border-box; }
+      #prai-bar { position: fixed; top: 10px; right: 10px; width: 376px; z-index: 9999; display: flex; flex-direction: column; gap: 8px;
+        background: var(--bg); border: 1px solid var(--line); border-radius: 12px; padding: 10px; box-shadow: 0 6px 20px rgba(0,0,0,.45); }
+      #prai-bar .row { display: flex; align-items: center; gap: 6px; }
+      #prai-bar button { font: inherit; color: var(--fg); background: #232a3a; border: 1px solid #343d52; border-radius: 8px;
+        padding: 5px 10px; cursor: pointer; white-space: nowrap; transition: background .12s, border-color .12s; }
+      #prai-bar button:hover { border-color: var(--acc); }
+      #prai-bar button.on { background: var(--acc); color: #0b1020; border-color: var(--acc); font-weight: 700; }
+      #prai-bar button.main { flex: 1; font-weight: 600; }
+      #prai-bar button.icon { padding: 5px 8px; }
+      #prai-bar .lbl { width: 58px; flex: none; font-size: 11px; color: var(--mut); }
+      #prai-bar .seg { flex: 1; display: flex; gap: 2px; padding: 2px; background: var(--well); border: 1px solid var(--line); border-radius: 9px; }
+      #prai-bar .seg button { flex: 1; padding: 3px 0; border: 0; background: transparent; color: var(--mut); border-radius: 7px; }
+      #prai-bar .seg button:hover { color: var(--fg); background: #1c2230; }
+      #prai-bar .seg button.on { background: var(--acc); color: #0b1020; }
+      #prai-status { display: flex; align-items: center; gap: 7px; font-size: 12px; color: #b8c0d4; padding: 2px 2px 0; min-height: 18px; }
+      #prai-status::before { content: ""; flex: none; width: 8px; height: 8px; border-radius: 50%; background: #596175; }
+      #prai-status[data-state="run"]::before { background: var(--ok); box-shadow: 0 0 6px var(--ok); }
+      #prai-status[data-state="end"]::before { background: var(--pick); }
+      #prai-status[data-state="err"]::before { background: var(--bad); }
+      #prai-status[data-state="err"] { color: var(--bad); }
       #prai-box { position: fixed; z-index: 9998; border: 3px solid #ffd23f; border-radius: 6px; pointer-events: none;
         box-shadow: 0 0 0 2px rgba(0,0,0,.55), 0 0 18px rgba(255,210,63,.65); display: none; transition: all .12s ease; }
       #prai-tag { position: fixed; z-index: 9999; pointer-events: none; display: none; max-width: 420px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
         background: #ffd23f; color: #1a1400; font: 600 13px system-ui, "Malgun Gothic", sans-serif; padding: 4px 8px;
         border-radius: 5px; box-shadow: 0 2px 8px rgba(0,0,0,.45); }
-      #prai-panel { position: fixed; right: 10px; top: 96px; bottom: 10px; z-index: 9999; width: 360px; box-sizing: border-box; overflow: auto;
-        background: rgba(12,14,20,.82); color: #e8ebf2; border-radius: 10px; padding: 10px 12px;
-        font: 13px/1.45 system-ui, "Malgun Gothic", sans-serif; box-shadow: 0 4px 16px rgba(0,0,0,.4); }
-      #prai-panel h4 { margin: 0 0 6px; font-size: 12px; color: #9aa3b8; font-weight: 600; letter-spacing: .04em; }
-      #prai-panel .chosen { color: #ffd23f; font-weight: 700; }
-      #prai-panel .why { margin-top: 4px; }
-      #prai-panel ol { margin: 6px 0 0; padding-left: 20px; color: #b8c0d4; }
-      #prai-panel li.pick { color: #ffd23f; }
-      #prai-panel .psrc { margin-top: 6px; font-size: 11px; color: #9aa3b8; }
-      #prai-panel li .lbl { display: block; }
-      #prai-panel .pbar { display: inline-block; width: 220px; height: 6px; background: #262c3a; border-radius: 3px; vertical-align: middle; margin-right: 6px; }
-      #prai-panel .pbar span { display: block; height: 100%; background: #6ea8ff; border-radius: 3px; }
-      #prai-panel li.pick .pbar span { background: #ffd23f; }
-      #prai-panel .pct { font-size: 11px; }
-      #prai-panel .note { margin-top: 10px; font-size: 12px; color: #9aa3b8; }
-      #prai-panel .runs { margin-top: 8px; color: #9aa3b8; font-size: 12px; }
-    `;
+      #prai-panel { position: fixed; right: 10px; top: 150px; bottom: 10px; z-index: 9999; width: 376px; overflow-y: auto;
+        display: flex; flex-direction: column; gap: 8px; scrollbar-width: thin; scrollbar-color: #343d52 transparent; }
+      #prai-panel .card { flex: none; background: var(--bg); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px;
+        box-shadow: 0 6px 20px rgba(0,0,0,.35); }
+      #prai-panel h4 { display: flex; align-items: center; gap: 6px; margin: 0 0 8px; font-size: 11px; color: var(--mut);
+        font-weight: 600; letter-spacing: .05em; }
+      #prai-panel h4 .sp { flex: 1; }
+      #prai-panel .badge { font-size: 10px; letter-spacing: 0; padding: 1px 7px; border-radius: 999px; background: #262c3a; color: #b8c0d4; font-weight: 600; }
+      #prai-panel .badge.rule { background: #3b3112; color: var(--pick); }
+      #prai-panel .badge.model { background: #132f4a; color: var(--acc); }
+      #prai-panel .hint { color: var(--mut); }
+      #prai-panel .side { font-size: 10px; color: var(--mut); letter-spacing: .08em; margin: 2px 0 4px; }
+      #prai-panel .mon { margin-bottom: 7px; }
+      #prai-panel .mon .top { display: flex; align-items: center; gap: 6px; }
+      #prai-panel .mon .nm { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      #prai-panel .mon .lv { color: var(--mut); font-size: 11px; }
+      #prai-panel .mon .sp { flex: 1; }
+      #prai-panel .mon .hpn { font-size: 11px; color: #b8c0d4; font-variant-numeric: tabular-nums; }
+      #prai-panel .ty { font-size: 10px; line-height: 15px; padding: 0 5px; border-radius: 4px; color: #fff; text-shadow: 0 1px 1px rgba(0,0,0,.4); }
+      #prai-panel .st { font-size: 10px; line-height: 15px; padding: 0 5px; border-radius: 4px; background: #4a2d5c; color: #f0d8ff; }
+      #prai-panel .hp { height: 6px; margin-top: 3px; background: #262c3a; border-radius: 3px; overflow: hidden; }
+      #prai-panel .hp span { display: block; height: 100%; border-radius: 3px; transition: width .35s ease; }
+      #prai-panel .hp.g span { background: var(--ok); }
+      #prai-panel .hp.y span { background: #facc15; }
+      #prai-panel .hp.r span { background: var(--bad); }
+      #prai-panel .party { display: flex; gap: 4px; margin-top: 2px; }
+      #prai-panel .party i { flex: 1; height: 5px; border-radius: 3px; background: #262c3a; overflow: hidden; position: relative; }
+      #prai-panel .party i b { position: absolute; inset: 0 auto 0 0; border-radius: 3px; }
+      #prai-panel .divider { height: 1px; background: var(--line); margin: 8px 0 6px; }
+      #prai-panel .chosen { font-size: 15px; font-weight: 700; color: var(--pick); }
+      #prai-panel .fc { margin-top: 6px; font-size: 12px; color: #c9cfdd; }
+      #prai-panel .fc .muted { color: #8b93a7; }
+      #prai-panel .why { margin-top: 6px; padding: 6px 9px; background: var(--well); border-left: 3px solid var(--pick); border-radius: 4px; color: #d4d9e4; }
+      #prai-panel .psrc { margin-top: 8px; font-size: 11px; color: var(--mut); }
+      #prai-panel .cands { list-style: none; margin: 4px 0 0; padding: 0; }
+      #prai-panel .cands li { padding: 4px 0; color: #b8c0d4; }
+      #prai-panel .cands .top { display: flex; gap: 8px; }
+      #prai-panel .cands .lbl { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      #prai-panel .cands .pct { font-size: 11px; font-variant-numeric: tabular-nums; color: var(--mut); }
+      #prai-panel .cands li.pick { color: var(--pick); font-weight: 600; }
+      #prai-panel .cands li.pick .pct { color: var(--pick); }
+      #prai-panel .pbar { height: 5px; margin-top: 3px; background: #262c3a; border-radius: 3px; overflow: hidden; }
+      #prai-panel .pbar span { display: block; height: 100%; background: #4b6a9c; border-radius: 3px; }
+      #prai-panel li.pick .pbar span { background: var(--pick); }
+      #prai-panel .hist { list-style: none; margin: 0; padding: 0; max-height: 190px; overflow-y: auto; scrollbar-width: thin; }
+      #prai-panel .hist li { display: flex; gap: 8px; font-size: 12px; padding: 3px 0; border-bottom: 1px solid #1f2533; color: #c4cad8; }
+      #prai-panel .hist li:first-child { color: var(--fg); }
+      #prai-panel .hist .w { flex: none; width: 34px; color: var(--mut); font-variant-numeric: tabular-nums; }
+      #prai-panel .hist .k { flex: none; width: 70px; color: var(--mut); }
+      #prai-panel .hist .a { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      #prai-panel .hist .p { flex: none; color: var(--mut); font-size: 11px; font-variant-numeric: tabular-nums; }
+      #prai-panel .runs { display: flex; flex-wrap: wrap; gap: 4px; }
+      #prai-panel .chip { font-size: 11px; padding: 1px 8px; border-radius: 999px; background: #262c3a; }
+      #prai-panel .chip.win { background: #133222; color: var(--ok); }
+      #prai-panel .chip.lose { background: #3a1919; color: var(--bad); }
+      #prai-panel .note { font-size: 11px; color: var(--mut); margin-top: 6px; }
+      #prai-panel .prai-preview { background: #2b2a14; border: 1px solid #6b6420; color: #ffe27a; border-radius: 6px; padding: 6px 8px; margin-bottom: 8px; font-size: 12px; }
+      #prai-panel .keys { font-size: 11px; color: var(--mut); margin-top: 6px; }
+      #prai-panel kbd { font: 10px ui-monospace, monospace; padding: 0 4px; border: 1px solid #3a4256; border-bottom-width: 2px; border-radius: 4px; color: #c4cad8; }    `;
     document.head.appendChild(css);
 
     const bar = document.createElement("div");
     bar.id = "prai-bar";
-    const btn = (label: string, onClick: () => void, title = "") => {
+    const row = () => {
+      const r = document.createElement("div");
+      r.className = "row";
+      bar.appendChild(r);
+      return r;
+    };
+    const btn = (parent: HTMLElement, label: string, onClick: () => void, title = "", cls = "") => {
       const b = document.createElement("button");
       b.textContent = label;
       b.title = title;
+      b.className = cls;
       b.onclick = onClick;
-      bar.appendChild(b);
+      parent.appendChild(b);
       return b;
     };
-    const sep = () => {
-      const s = document.createElement("div");
-      s.className = "sep";
-      bar.appendChild(s);
-    };
-    btn("새 게임", () => this.newRun(), "새 런 시작");
-    sep();
-    btn("⏭ 한 단계", () => this.step(), "결정 하나만 진행 (→)");
-    const autoBtn = btn("▶ 자동", () => this.toggleAuto(), "자동 진행 / 일시정지 (Space)");
+    const top = row();
+    btn(top, "새 게임", () => this.newRun(), "새 런 시작", "main");
+    btn(top, "⏭ 한 단계", () => this.step(), "결정 하나만 진행 (Shift+→)", "main");
+    const autoBtn = btn(top, "▶ 자동", () => this.toggleAuto(), "자동 진행 / 일시정지", "main");
     autoBtn.id = "prai-auto";
-    sep();
-    const label = (t: string) => {
-      const br = document.createElement("div");
-      br.className = "br";
-      bar.appendChild(br);
-      const l = document.createElement("span");
-      l.className = "lbl";
-      l.textContent = t;
-      bar.appendChild(l);
-    };
-    const firstRowEnd = bar.lastElementChild;
-    label("AI 속도");
-    SPEEDS.forEach((s, i) => {
-      const b = btn(s.label, () => this.setSpeed(i), `AI 판단 속도 ${s.label}`);
-      b.dataset.speed = String(i);
-    });
-    label("게임 속도");
-    GAME_SPEEDS.forEach((s, i) => {
-      const b = btn(s.label, () => this.setGameSpeed(i), `게임 애니메이션 속도 ${s.label}`);
-      b.dataset.gspeed = String(i);
-    });
     // Sound starts muted (remembered per browser); the game's music keeps playing while paused otherwise.
     const muted = () => localStorage.getItem("praiMuted") !== "0";
-    const soundBtn = btn("", () => {
+    const soundBtn = btn(top, "", () => {
       localStorage.setItem("praiMuted", muted() ? "0" : "1");
       applySound();
-    }, "게임 소리 켜기 / 끄기");
-    // Keep sound on the first row (new game / step / auto), speeds on their own rows.
-    firstRowEnd?.after(soundBtn);
+    }, "게임 소리 켜기 / 끄기", "icon");
     const applySound = () => {
       globalScene.sound.mute = muted();
-      soundBtn.textContent = muted() ? "🔇 소리 꺼짐" : "🔊 소리 켜짐";
+      soundBtn.textContent = muted() ? "🔇" : "🔊";
+      soundBtn.title = muted() ? "소리 꺼짐 · 눌러서 켜기" : "소리 켜짐 · 눌러서 끄기";
     };
     applySound();
+    const segRow = (title: string) => {
+      const r = row();
+      const l = document.createElement("span");
+      l.className = "lbl";
+      l.textContent = title;
+      r.appendChild(l);
+      const seg = document.createElement("div");
+      seg.className = "seg";
+      r.appendChild(seg);
+      return seg;
+    };
+    const aiSeg = segRow("AI 속도");
+    SPEEDS.forEach((s, i) => {
+      const b = btn(aiSeg, s.label, () => this.setSpeed(i), `AI 판단 속도 ${s.label}`);
+      b.dataset.speed = String(i);
+    });
+    const gameSeg = segRow("게임 속도");
+    GAME_SPEEDS.forEach((s, i) => {
+      const b = btn(gameSeg, s.label, () => this.setGameSpeed(i), `게임 애니메이션 속도 ${s.label}`);
+      b.dataset.gspeed = String(i);
+    });
     this.statusEl = document.createElement("span");
     this.statusEl.id = "prai-status";
+    this.statusEl.textContent = "대기 중";
     bar.appendChild(this.statusEl);
     document.body.appendChild(bar);
-
     this.boxEl = document.createElement("div");
     this.boxEl.id = "prai-box";
     document.body.appendChild(this.boxEl);
@@ -197,12 +261,30 @@ class Agent {
 
     this.panel = document.createElement("div");
     this.panel.id = "prai-panel";
-    this.panel.innerHTML = `<h4>AI</h4><div>"새 게임"을 누르면 AI가 플레이를 시작해요.</div>
+    const card = (html: string) => {
+      const c = document.createElement("div");
+      c.className = "card";
+      c.innerHTML = html;
+      this.panel.appendChild(c);
+      return c;
+    };
+    this.battleEl = card(`<h4>배틀 상황</h4><div class="hint">게임이 시작되면 양쪽 포켓몬이 여기 보여요.</div>`) as HTMLDivElement;
+    this.decEl = card(`<h4>AI 판단</h4><div class="hint">"새 게임"을 누르면 AI가 플레이를 시작해요.</div>`) as HTMLDivElement;
+    const hist = card(`<h4>최근 결정<span class="sp"></span><span class="badge" id="prai-hcount">0</span></h4>`);
+    this.histEl = document.createElement("ol");
+    this.histEl.className = "hist";
+    hist.appendChild(this.histEl);
+    const info = card(`<h4>지난 판</h4>`);
+    this.runsEl = document.createElement("div");
+    this.runsEl.className = "runs";
+    this.runsEl.innerHTML = `<span class="hint">아직 없어요</span>`;
+    info.appendChild(this.runsEl);
+    info.insertAdjacentHTML("beforeend", `
+      <div class="keys"><kbd>Shift</kbd>+<kbd>→</kbd> 한 단계 진행</div>
       <div class="note">지금 AI는 학습된 모델이 아니라 간단한 규칙(기대 데미지가 가장 큰 기술 등)으로 움직이는 기본 정책이에요.
       스스로 판단하고 설명하는 언어 모델을 학습 중이고, 끝나면 이 자리에 붙어요.</div>
-      <div class="note">비공식 비상업 팬 프로젝트 · 게임: PokeRogue (pagefaultgames, AGPL-3.0)</div>`;
-    document.body.appendChild(this.panel);
-    // The control bar wraps to several rows; start the panel right below it.
+      <div class="note">비공식 비상업 팬 프로젝트 · 게임: PokeRogue (pagefaultgames, AGPL-3.0)</div>`);
+    document.body.appendChild(this.panel);    // The control bar wraps to several rows; start the panel right below it.
     const placePanel = () => {
       this.panel.style.top = `${Math.ceil(bar.getBoundingClientRect().bottom) + 8}px`;
     };
@@ -246,6 +328,7 @@ class Agent {
     const b = document.getElementById("prai-auto")!;
     b.textContent = this.auto ? "⏸ 일시정지" : "▶ 자동";
     b.classList.toggle("on", this.auto);
+    this.refreshState();
   }
 
   private step() {
@@ -259,6 +342,7 @@ class Agent {
 
   private setStatus(text: string) {
     this.statusEl.textContent = text;
+    this.refreshState();
   }
 
   private showBox(box: Box | null, tag: string) {
@@ -300,7 +384,8 @@ class Agent {
   private stuckSince = 0;
   private pickSource: "model" | "rule" | undefined;
 
-  private renderPanel(d: Decision, pick: number, reason: string, probs?: number[], source?: "model" | "rule") {
+  private renderPanel(d: Decision, pick: number, reason: string, probs?: number[], source?: "model" | "rule", preview = false,
+    forecast?: { wave: number; clear: number }) {
     const kindLabel: Record<string, string> = {
       command: "행동 선택",
       target: "공격 대상",
@@ -312,21 +397,92 @@ class Agent {
       confirm: "확인",
       option: "선택지",
     };
-    const esc = (s: string) => s.replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]!);
     const wave = globalScene.currentBattle?.waveIndex ?? "-";
-    this.panel.innerHTML = `
-      <h4>웨이브 ${wave} · ${kindLabel[d.kind] ?? d.kind} · 규칙 기반 AI</h4>
-      <div class="chosen">▶ ${esc(d.actions[pick]?.label ?? "")}</div>
-      <div class="why">${esc(reason)}</div>
+    const kind = kindLabel[d.kind] ?? d.kind;
+    const srcBadge = source === "model"
+      ? `<span class="badge model">언어 모델</span>`
+      : `<span class="badge rule">규칙 기반</span>`;
+    const pickLabel = d.actions[pick]?.label ?? "";
+    this.decEl.innerHTML = `
+      <h4>AI 판단 · ${esc(kind)}<span class="sp"></span>${srcBadge}</h4>
+      <div class="chosen">▶ ${esc(pickLabel)}</div>
+      ${reason ? `<div class="why">${esc(reason)}</div>` : ""}
+      <div class="fc">${forecast
+        ? `예상 도달 <b>웨이브 ${forecast.wave}</b> · 200웨이브 클리어 확률 <b>${(forecast.clear * 100).toFixed(1)}%</b>`
+        : `예상 도달 / 클리어 확률: <span class="muted">규칙 AI는 예측하지 않아요. 학습된 모델이 붙으면 여기 표시돼요.</span>`}</div>
       ${probs ? `<div class="psrc">${source === "model" ? "모델 출력 확률" : "규칙 점수 비중 (확률 아님)"}</div>` : ""}
-      <ol>${d.actions
+      <ol class="cands">${d.actions
         .map((a, i) => {
           const pct = probs ? Math.round((probs[i] ?? 0) * 100) : null;
-          const bar = pct === null ? "" : `<span class="pbar"><span style="width:${pct}%"></span></span><span class="pct">${pct}%</span>`;
-          return `<li class="${i === pick ? "pick" : ""}"><span class="lbl">${esc(a.label)}</span>${bar}</li>`;
+          return `<li class="${i === pick ? "pick" : ""}"><div class="top"><span class="lbl">${esc(a.label)}</span>${
+            pct === null ? "" : `<span class="pct">${pct}%</span>`
+          }</div>${pct === null ? "" : `<div class="pbar"><span style="width:${pct}%"></span></div>`}</li>`;
         })
-        .join("")}</ol>
-      ${this.runs.length ? `<div class="runs">지난 판: ${this.runs.slice(-8).map(r => `W${r.wave} ${r.result}`).join(" · ")}</div>` : ""}`;
+        .join("")}</ol>`;
+    if (preview) {
+      return;
+    }
+    const pickPct = probs ? Math.round((probs[pick] ?? 0) * 100) : null;
+    this.history.unshift({ wave, kind, label: pickLabel, pct: pickPct });
+    this.history.length = Math.min(this.history.length, 40);
+    this.histEl.innerHTML = this.history
+      .map(h => `<li><span class="w">W${h.wave}</span><span class="k">${esc(h.kind)}</span><span class="a">${esc(h.label)}</span>${
+        h.pct === null ? "" : `<span class="p">${h.pct}%</span>`
+      }</li>`)
+      .join("");
+    const cnt = document.getElementById("prai-hcount");
+    if (cnt) {
+      cnt.textContent = String(this.history.length);
+    }
+  }
+
+  /** Both sides of the current battle (names, levels, types, HP) and the party, refreshed a few times a second. */
+  private renderBattle() {
+    let html = "";
+    try {
+      const battle = globalScene?.currentBattle;
+      const party = globalScene?.getPlayerParty?.() ?? [];
+      if (!battle || party.length === 0) {
+        html = `<h4>배틀 상황</h4><div class="hint">게임이 시작되면 양쪽 포켓몬이 여기 보여요.</div>`;
+      } else {
+        const biome = globalScene.arena ? getBiomeName(globalScene.arena.biomeId) : "";
+        const trainer = battle.trainer?.getName?.();
+        const enemies = (globalScene.getEnemyField() ?? []).filter(p => p && !p.isFainted());
+        const mine = (globalScene.getPlayerField() ?? []).filter(p => p && !p.isFainted());
+        html = `<h4>웨이브 ${battle.waveIndex}${biome ? ` · ${esc(biome)}` : ""}<span class="sp"></span>${
+          trainer ? `<span class="badge">${esc(trainer)}</span>` : battle.double ? `<span class="badge">더블 배틀</span>` : ""
+        }</h4>
+          <div class="side">상대</div>${enemies.map(p => monHtml(p, false)).join("") || `<div class="hint">-</div>`}
+          <div class="side">내 포켓몬</div>${mine.map(p => monHtml(p, true)).join("") || `<div class="hint">-</div>`}
+          <div class="side" style="margin-top:8px">파티 ${party.filter(p => !p.isFainted()).length}/${party.length}</div>
+          <div class="party" title="파티 체력">${party
+            .map(p => {
+              const r = p.isFainted() ? 0 : p.getHpRatio();
+              return `<i title="${esc(p.name)} ${Math.round(r * 100)}%"><b style="width:${Math.round(r * 100)}%;background:${hpColor(r)}"></b></i>`;
+            })
+            .join("")}</div>`;
+      }
+    } catch {
+      return;
+    }
+    if (html !== this.lastBattleHtml) {
+      this.lastBattleHtml = html;
+      this.battleEl.innerHTML = html;
+    }
+  }
+
+  private renderRuns() {
+    this.runsEl.innerHTML = this.runs
+      .slice(-12)
+      .map(r => `<span class="chip ${r.result === "클리어" ? "win" : "lose"}">W${r.wave} ${r.result}</span>`)
+      .join("");
+  }
+
+  /** Status dot: green while auto play runs, amber after a game over, red on an error. */
+  private refreshState() {
+    const t = this.statusEl?.textContent ?? "";
+    const state = t.startsWith("오류") ? "err" : t.startsWith("게임 종료") ? "end" : this.auto ? "run" : "idle";
+    this.statusEl.dataset.state = state;
   }
 
   private getCanvas(): HTMLCanvasElement | null {
@@ -369,6 +525,7 @@ class Agent {
       const wave = globalScene.currentBattle?.waveIndex ?? 0;
       const won = Boolean((phase as any).isVictory);
       this.runs.push({ wave, result: won ? "클리어" : "패배" });
+      this.renderRuns();
       this.setStatus(`게임 종료: 웨이브 ${wave} ${won ? "클리어" : "패배"} · 다시 하려면 "새 게임"`);
       // One run per start: auto play stops here instead of starting another run.
       if (this.auto) {
@@ -419,11 +576,11 @@ class Agent {
       if (sig !== this.previewSig) {
         this.previewSig = sig;
         const c = greedyChoice(d);
-        this.renderPanel(d, c.index, c.reason, c.probs, c.probSource);
+        this.renderPanel(d, c.index, c.reason, c.probs, c.probSource, true, c.forecast);
         const note = document.createElement("div");
         note.className = "prai-preview";
         note.textContent = `다음 행동 미리보기: "${d.actions[c.index].label}" · ⏭ 한 단계를 누르면 실행해요`;
-        this.panel.prepend(note);
+        this.decEl.prepend(note);
         this.setStatus(`웨이브 ${globalScene.currentBattle?.waveIndex ?? "-"} · 실행 대기 중`);
       }
       return;
@@ -436,7 +593,7 @@ class Agent {
     try {
       const choice = greedyChoice(d);
       const action = d.actions[choice.index];
-      this.renderPanel(d, choice.index, choice.reason, choice.probs, choice.probSource);
+      this.renderPanel(d, choice.index, choice.reason, choice.probs, choice.probSource, false, choice.forecast);
       this.pickWeight = choice.probs?.[choice.index];
       this.pickSource = choice.probSource;
       this.setStatus(`웨이브 ${globalScene.currentBattle?.waveIndex ?? "-"}`);
@@ -644,7 +801,7 @@ class Agent {
     selectStarterPhase.initBattle(starters as any);
     this.setStatus("새 게임 시작");
     if (!this.auto && this.stepTokens === 0) {
-      this.panel.innerHTML = `<h4>AI</h4><div>"⏭ 한 단계" 또는 "▶ 자동"을 누르세요.</div>`;
+      this.decEl.innerHTML = `<h4>AI 판단</h4><div class="hint">"⏭ 한 단계" 또는 "▶ 자동"을 누르세요.</div>`;
     }
   }
 
@@ -919,3 +1076,49 @@ export function installAgent(): void {
   };
   start();
 }
+
+// #region side panel helpers
+
+function esc(s: string): string {
+  return String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
+}
+
+const TYPE_KO: Record<string, [string, string]> = {
+  NORMAL: ["노말", "#9fa19f"], FIRE: ["불꽃", "#e62829"], WATER: ["물", "#2980ef"], GRASS: ["풀", "#3fa129"],
+  ELECTRIC: ["전기", "#d9a800"], ICE: ["얼음", "#3dc7ef"], FIGHTING: ["격투", "#ff8000"], POISON: ["독", "#9141cb"],
+  GROUND: ["땅", "#915121"], FLYING: ["비행", "#6fa8e0"], PSYCHIC: ["에스퍼", "#ef4179"], BUG: ["벌레", "#91a119"],
+  ROCK: ["바위", "#a29b70"], GHOST: ["고스트", "#704170"], DRAGON: ["드래곤", "#5060e1"], DARK: ["악", "#624d4e"],
+  STEEL: ["강철", "#5f9bb0"], FAIRY: ["페어리", "#e060e0"], STELLAR: ["스텔라", "#40b5a5"],
+};
+
+const STATUS_KO: Partial<Record<StatusEffect, string>> = {
+  [StatusEffect.POISON]: "독",
+  [StatusEffect.TOXIC]: "맹독",
+  [StatusEffect.PARALYSIS]: "마비",
+  [StatusEffect.SLEEP]: "잠듦",
+  [StatusEffect.FREEZE]: "얼음",
+  [StatusEffect.BURN]: "화상",
+};
+
+function hpColor(r: number): string {
+  return r > 0.5 ? "#4ade80" : r > 0.2 ? "#facc15" : "#f87171";
+}
+
+function monHtml(p: Pokemon, isPlayer: boolean): string {
+  const r = Math.max(0, Math.min(1, p.getHpRatio()));
+  const pct = Math.round(r * 100);
+  const types = p
+    .getTypes()
+    .map(t => TYPE_KO[PokemonType[t]])
+    .filter(Boolean)
+    .map(([ko, color]) => `<span class="ty" style="background:${color}">${ko}</span>`)
+    .join("");
+  const st = p.status?.effect ? STATUS_KO[p.status.effect] : undefined;
+  const boss = !isPlayer && ((p as any).bossSegments ?? 0) > 1 ? `<span class="st" style="background:#5c2d2d;color:#ffd0d0">보스</span>` : "";
+  const hpText = isPlayer ? `${p.hp}/${p.getMaxHp()}` : `${pct}%`;
+  return `<div class="mon"><div class="top"><span class="nm">${esc(p.name)}</span><span class="lv">Lv.${p.level}</span>${types}${
+    st ? `<span class="st">${st}</span>` : ""
+  }${boss}<span class="sp"></span><span class="hpn">${hpText}</span></div><div class="hp ${r > 0.5 ? "g" : r > 0.2 ? "y" : "r"}"><span style="width:${pct}%"></span></div></div>`;
+}
+
+// #endregion

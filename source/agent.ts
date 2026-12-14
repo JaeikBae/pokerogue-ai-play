@@ -67,7 +67,8 @@ class Agent {
   /** After a ⏭ step (or a new run), messages keep advancing until the next decision shows up. */
   stepFlow = false;
   stepTokens = 0;
-  speed = 1;
+  /** The AI always runs at full pace (user's choice); only the game's own animation speed is selectable. */
+  readonly speed = SPEEDS.length - 1;
   busy = false;
   lastMsgAt = 0;
   runs: { wave: number; result: string }[] = [];
@@ -90,7 +91,6 @@ class Agent {
 
   install() {
     this.buildUi();
-    this.setSpeed(1);
     // ?praiGameSpeed=5 (a multiplier from GAME_SPEEDS) wins over the remembered choice, for automated tests.
     const qs = new URLSearchParams(location.search).get("praiGameSpeed");
     const fromUrl = qs ? GAME_SPEEDS.findIndex(x => x.label === `${qs}×`) : -1;
@@ -279,11 +279,6 @@ class Agent {
       r.appendChild(seg);
       return seg;
     };
-    const aiSeg = segRow("AI 속도");
-    SPEEDS.forEach((s, i) => {
-      const b = btn(aiSeg, s.label, () => this.setSpeed(i), `AI 판단 속도 ${s.label}`);
-      b.dataset.speed = String(i);
-    });
     const gameSeg = segRow("게임 속도");
     GAME_SPEEDS.forEach((s, i) => {
       const b = btn(gameSeg, s.label, () => this.setGameSpeed(i), `게임 애니메이션 속도 ${s.label}`);
@@ -348,13 +343,6 @@ class Agent {
       true,
     );
     this.overlay = bar;
-  }
-
-  private setSpeed(i: number) {
-    this.speed = i;
-    this.overlay.querySelectorAll<HTMLButtonElement>("button[data-speed]").forEach(b => {
-      b.classList.toggle("on", Number(b.dataset.speed) === i);
-    });
   }
 
   private setGameSpeed(i: number) {

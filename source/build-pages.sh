@@ -15,12 +15,18 @@ WITH_AUDIO=0
 "$ROOT/scripts/patch-client.sh"
 cd "$ROOT/pokerogue"
 rm -rf dist
-VITE_PRAI_ALWAYS=1 npx vite build --mode app
+NO_BGM=1; [[ $WITH_AUDIO == 1 ]] && NO_BGM=0
+VITE_PRAI_ALWAYS=1 VITE_PRAI_NO_BGM=$NO_BGM npx vite build --mode app
 rm -rf "$OUT"
 mkdir -p "$OUT"
 cp -r dist/. "$OUT"/
 find "$OUT" -name "*.map" -delete
 rm -f "$OUT/images/intro_dark.mp4"
+# A short black clip in place of the (not redistributable) intro video, so the game finds a file.
+ffmpeg -loglevel error -y -f lavfi -i color=c=black:s=320x180:d=0.3 -c:v libx264 -pix_fmt yuv420p "$OUT/images/intro_dark.mp4" \
+  || echo "ffmpeg missing: intro video left out" >&2
+# The game fetches /manifest.json (cache-busting timestamps); an empty one avoids a 404.
+echo '{"manifest":{}}' > "$OUT/manifest.json"
 if [[ $WITH_AUDIO == 0 ]]; then
   # Drop background music, but keep the short jingles the game waits on: PartyHealPhase (after waves
   # 10, 20, ...) only continues when bw/heal finishes playing, so without it the screen stays black.

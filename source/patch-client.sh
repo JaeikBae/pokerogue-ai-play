@@ -16,4 +16,6 @@ else
   sed -i "s#if (new URLSearchParams(location.search).has(\"ai\")) {#if ($COND) {#" "$MAIN"
 fi
 grep -q "pokerogue-ai/agent" "$MAIN" || { echo "failed to hook main.ts" >&2; exit 1; }
+# The game fetches its asset manifest from the site root; under a sub-path (GitHub Pages) that 404s.
+sed -i 's#fetch("/manifest.json")#fetch("./manifest.json")#' "$SRC/init/init-manifest.ts"
 echo "agent installed into $DEST"

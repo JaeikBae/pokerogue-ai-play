@@ -8,6 +8,7 @@
  * Controls (top-right overlay): new run, step, auto/pause, speed 1x/2x/5x/10x/max.
  */
 import { globalScene } from "#app/global-scene";
+import { AudioManager } from "#audio/audio-manager";
 import { activeOverrides } from "#app/overrides";
 import { getGameMode } from "#app/game-mode";
 import { settings } from "#app/global-settings-manager";
@@ -349,6 +350,14 @@ class Agent {
       this.startRun();
       return;
     }
+    // "새 게임" while a title submenu (settings, load, ...) is open: back out to the title menu first.
+    if (this.wantNewRun && (phaseName === "TitlePhase" || this.ended) && ui.mode !== UiMode.TITLE && ui.mode !== UiMode.MESSAGE) {
+      if (Date.now() - this.lastMsgAt >= 250) {
+        this.lastMsgAt = Date.now();
+        handler?.processInput?.(Button.CANCEL);
+      }
+      return;
+    }
     if (this.wantNewRun && phaseName !== "TitlePhase") {
       this.setStatus("타이틀 화면에서 시작할 수 있어요 (현재 런 진행 중)");
     }
@@ -425,6 +434,11 @@ class Agent {
   /** Auto mode safety net: if the game sits in a state the agent does not recognize while it is waiting
    * for a button press (e.g. a level-up stats panel), press A after a few seconds instead of stalling. */
   private watchdog(phaseName: string, ui: any, handler: any) {
+    // Evolution / egg scenes are long animations, not stuck states; their prompts are handled as messages.
+    if (ui.mode === UiMode.EVOLUTION_SCENE || ui.mode === UiMode.EGG_HATCH_SCENE) {
+      this.stuckSig = "";
+      return;
+    }
     const sig = `${phaseName}|${UiMode[ui.mode]}|${handler?.constructor?.name}`;
     if (sig !== this.stuckSig) {
       this.stuckSig = sig;
@@ -825,7 +839,7 @@ function wait(ms: number): Promise<void> {
   return new Promise(r => setTimeout(r, ms));
 }
 
-async function waitFor(cond: () => unknown, timeout = 5000): Promise<void> {
+async function waitFor(cond: () => unknown, timeout = 15000): Promise<void> {
   const t0 = Date.now();
   while (!cond()) {
     if (Date.now() - t0 > timeout) {
@@ -837,11 +851,26 @@ async function waitFor(cond: () => unknown, timeout = 5000): Promise<void> {
 
 // #endregion
 
+/** Jingles the public build keeps (the party-heal scene waits for bw/heal to finish). */
+const KEPT_BGM = new Set(["bw/heal", "bw/evolution", "bw/evolution_fanfare", "bw/minor_fanfare"]);
+
 export function installAgent(): void {
   if (localStorage.getItem("prLang") !== LANG) {
     localStorage.setItem("prLang", LANG);
     location.reload();
     return;
+  }
+  // The public build ships without background music: don't request tracks that are not there.
+  if ((import.meta.env as any).VITE_PRAI_NO_BGM === "1") {
+    const orig = AudioManager.prototype.playBgm;
+    AudioManager.prototype.playBgm = function (this: AudioManager, bgmName?: string, ...rest: any[]) {
+      const name = bgmName ?? globalScene?.currentBattle?.getBgmOverride?.() ?? globalScene?.arena?.bgm;
+      if (!name || !KEPT_BGM.has(name)) {
+        this.fadeOutBgm?.(500, true);
+        return null;
+      }
+      return (orig as any).call(this, bgmName, ...rest);
+    } as any;
   }
   const start = () => {
     if (!globalScene?.ui) {

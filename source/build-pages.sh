@@ -2,7 +2,7 @@
 # Static build of PokeRogue + the AI overlay for GitHub Pages (agent always on, no login, no server).
 #   scripts/build-pages.sh [out_dir] [--with-audio]
 # - Logos marked NO-REUSE in the asset repo are replaced with plain fan-project logos; the intro video is dropped.
-# - Background music is re-encoded to 80 kbps (382 -> ~167 MB). Pass --no-audio to leave it out
+# - Background music is re-encoded to 64 kbps ABR MP3 (382 -> ~138 MB). Pass --no-audio to leave it out
 #   (sound effects, cries and the heal/evolution jingles the game waits on always stay).
 # - Source maps are removed. A NOTICE with attribution and source links is written.
 set -euo pipefail
@@ -28,9 +28,11 @@ ffmpeg -loglevel error -y -f lavfi -i color=c=black:s=320x180:d=0.3 -c:v libx264
 # The game fetches /manifest.json (cache-busting timestamps); an empty one avoids a 404.
 echo '{"manifest":{}}' > "$OUT/manifest.json"
 if [[ $WITH_AUDIO == 1 ]] && command -v ffmpeg >/dev/null; then
-  # Background music is ~190 kbps stereo (382 MB); 80 kbps keeps it listenable at well under half the size.
+  # Background music is ~175 kbps stereo (382 MB, 4.9 h). Measured on the full set: CBR 80k 167 MB, ABR 64k 138 MB,
+  # ABR 56k 123 MB, VBR -V7 213 MB. ABR 64k with LAME's best search (-compression_level 0) at 44.1 kHz is the
+  # size/quality pick; MP3 stays because the game's fallback path (decodeAudioData) must work on every browser, iOS too.
   find "$OUT/audio/bgm" -name "*.mp3" -print0 | xargs -0 -P "$(nproc)" -I{} sh -c \
-    'ffmpeg -loglevel error -y -i "$1" -map 0:a -map_metadata -1 -c:a libmp3lame -b:a 80k "$1.tmp.mp3" && mv "$1.tmp.mp3" "$1"' _ {}
+    'ffmpeg -loglevel error -y -i "$1" -map 0:a -map_metadata -1 -c:a libmp3lame -b:a 64k -abr 1 -compression_level 0 -ar 44100 "$1.tmp.mp3" && mv "$1.tmp.mp3" "$1"' _ {}
   echo "background music re-encoded: $(du -sh "$OUT/audio/bgm" | cut -f1)"
 fi
 if [[ $WITH_AUDIO == 0 ]]; then

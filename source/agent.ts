@@ -32,6 +32,7 @@ import { getStarterMoves } from "#ui/utils/starter-select-ui-utils";
 import { PartyOption } from "#ui/handlers/party-ui-handler";
 import { TmModifierType } from "#modifiers/modifier-type";
 import { greedyChoice } from "./policies";
+import { type Forecast, ForecastLog, estimateForecast } from "./forecast";
 import type { Decision, LegalAction } from "./types";
 
 const LANG = "ko";
@@ -76,8 +77,10 @@ class Agent {
   private decEl!: HTMLDivElement;
   private histEl!: HTMLOListElement;
   private runsEl!: HTMLDivElement;
-  private history: { wave: number | string; kind: string; label: string; pct: number | null }[] = [];
+  private history: { wave: number | string; kind: string; label: string; pct: number | null; fc: number | null }[] = [];
   private lastBattleHtml = "";
+  private fcLog = new ForecastLog();
+  private fcEl!: HTMLDivElement;
   private statusEl!: HTMLSpanElement;
   private canvas: HTMLCanvasElement | null = null;
   private wantNewRun = false;
@@ -179,7 +182,7 @@ class Agent {
       #prai-panel .hist li { display: flex; gap: 8px; font-size: 12px; padding: 3px 0; border-bottom: 1px solid #1f2533; color: #c4cad8; }
       #prai-panel .hist li:first-child { color: var(--fg); }
       #prai-panel .hist .w { flex: none; width: 34px; color: var(--mut); font-variant-numeric: tabular-nums; }
-      #prai-panel .hist .k { flex: none; width: 70px; color: var(--mut); }
+      #prai-panel .hist .k { flex: none; width: 80px; color: var(--mut); white-space: nowrap; }
       #prai-panel .hist .a { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
       #prai-panel .hist .p { flex: none; color: var(--mut); font-size: 11px; font-variant-numeric: tabular-nums; }
       #prai-panel .runs { display: flex; flex-wrap: wrap; gap: 4px; }
@@ -188,6 +191,17 @@ class Agent {
       #prai-panel .chip.lose { background: #3a1919; color: var(--bad); }
       #prai-panel .note { font-size: 11px; color: var(--mut); margin-top: 6px; }
       #prai-panel .prai-preview { background: #2b2a14; border: 1px solid #6b6420; color: #ffe27a; border-radius: 6px; padding: 6px 8px; margin-bottom: 8px; font-size: 12px; }
+      #prai-panel .why.ans div + div { margin-top: 2px; }
+      #prai-panel .why.ans b { color: var(--mut); font-weight: 600; }
+      #prai-panel .wmeter { height: 6px; margin-top: 4px; background: #262c3a; border-radius: 3px; overflow: hidden; }
+      #prai-panel .wmeter span { display: block; height: 100%; border-radius: 3px; background: var(--acc); transition: width .35s ease; }
+      #prai-panel .wlive { display: flex; align-items: baseline; justify-content: space-between; font-size: 12px; color: var(--mut); }
+      #prai-panel .wlive b { font-size: 17px; color: var(--fg); }
+      #prai-panel .wsub { display: flex; justify-content: space-between; font-size: 10px; color: var(--mut); margin: 2px 0 6px; }
+      #prai-panel .cstats { display: flex; gap: 6px; margin: 6px 0 8px; }
+      #prai-panel .cstats div { flex: 1; background: var(--well); border-radius: 8px; padding: 6px 8px; display: flex; flex-direction: column; }
+      #prai-panel .cstats b { font-size: 16px; }
+      #prai-panel .cstats span { font-size: 10px; color: var(--mut); }
       #prai-panel .keys { font-size: 11px; color: var(--mut); margin-top: 6px; }
       #prai-panel kbd { font: 10px ui-monospace, monospace; padding: 0 4px; border: 1px solid #3a4256; border-bottom-width: 2px; border-radius: 4px; color: #c4cad8; }    `;
     document.head.appendChild(css);
@@ -274,6 +288,7 @@ class Agent {
     this.histEl = document.createElement("ol");
     this.histEl.className = "hist";
     hist.appendChild(this.histEl);
+    this.fcEl = card(`<h4>예측 vs 실제 결과</h4><div class="hint">게임이 끝나면 예측한 도달 웨이브와 실제 도달 웨이브를 비교해요.</div>`) as HTMLDivElement;
     const info = card(`<h4>지난 판</h4>`);
     this.runsEl = document.createElement("div");
     this.runsEl.className = "runs";
@@ -403,13 +418,16 @@ class Agent {
       ? `<span class="badge model">언어 모델</span>`
       : `<span class="badge rule">규칙 기반</span>`;
     const pickLabel = d.actions[pick]?.label ?? "";
+    const fc: Forecast | null = forecast ?? estimateForecast();
     this.decEl.innerHTML = `
       <h4>AI 판단 · ${esc(kind)}<span class="sp"></span>${srcBadge}</h4>
       <div class="chosen">▶ ${esc(pickLabel)}</div>
-      ${reason ? `<div class="why">${esc(reason)}</div>` : ""}
-      <div class="fc">${forecast
-        ? `예상 도달 <b>웨이브 ${forecast.wave}</b> · 200웨이브 클리어 확률 <b>${(forecast.clear * 100).toFixed(1)}%</b>`
-        : `예상 도달 / 클리어 확률: <span class="muted">규칙 AI는 예측하지 않아요. 학습된 모델이 붙으면 여기 표시돼요.</span>`}</div>
+      <div class="why ans"><div><b>이유:</b> ${esc(reason || "-")}</div>${
+        fc ? `<div><b>예상 도달:</b> 웨이브 ${fc.wave} (클리어 확률 ${(fc.clear * 100).toFixed(1)}%)</div>` : ""
+      }<div><b>행동:</b> ${pick + 1}</div></div>
+      ${fc ? `<div class="psrc">${forecast
+        ? "예상 도달 · 클리어 확률: 모델이 직접 예측"
+        : "예상 도달 · 클리어 확률: 기록 기반 추정 · 규칙 AI는 예측하지 않아서, 비슷한 상황의 400판이 실제로 간 곳을 보여줘요 (SFT 정답과 같은 방식)"}</div>` : ""}
       ${probs ? `<div class="psrc">${source === "model" ? "모델 출력 확률" : "규칙 점수 비중 (확률 아님)"}</div>` : ""}
       <ol class="cands">${d.actions
         .map((a, i) => {
@@ -422,12 +440,16 @@ class Agent {
     if (preview) {
       return;
     }
+    if (fc && typeof wave === "number") {
+      this.fcLog.note(wave, fc);
+      this.renderForecast();
+    }
     const pickPct = probs ? Math.round((probs[pick] ?? 0) * 100) : null;
-    this.history.unshift({ wave, kind, label: pickLabel, pct: pickPct });
+    this.history.unshift({ wave, kind, label: pickLabel, pct: pickPct, fc: fc?.wave ?? null });
     this.history.length = Math.min(this.history.length, 40);
     this.histEl.innerHTML = this.history
       .map(h => `<li><span class="w">W${h.wave}</span><span class="k">${esc(h.kind)}</span><span class="a">${esc(h.label)}</span>${
-        h.pct === null ? "" : `<span class="p">${h.pct}%</span>`
+        h.fc === null ? "" : `<span class="p" title="예상 도달 웨이브">→W${h.fc}</span>`
       }</li>`)
       .join("");
     const cnt = document.getElementById("prai-hcount");
@@ -445,6 +467,7 @@ class Agent {
       if (!battle || party.length === 0) {
         html = `<h4>배틀 상황</h4><div class="hint">게임이 시작되면 양쪽 포켓몬이 여기 보여요.</div>`;
       } else {
+        const live = estimateForecast();
         const biome = globalScene.arena ? getBiomeName(globalScene.arena.biomeId) : "";
         const trainer = battle.trainer?.getName?.();
         const enemies = (globalScene.getEnemyField() ?? []).filter(p => p && !p.isFainted());
@@ -452,6 +475,9 @@ class Agent {
         html = `<h4>웨이브 ${battle.waveIndex}${biome ? ` · ${esc(biome)}` : ""}<span class="sp"></span>${
           trainer ? `<span class="badge">${esc(trainer)}</span>` : battle.double ? `<span class="badge">더블 배틀</span>` : ""
         }</h4>
+          ${live ? `<div class="wlive" title="기록 기반 추정 (비슷한 상황의 400판)"><span>예상 도달 (실시간 추정)</span><b>웨이브 ${live.wave}</b></div>
+          <div class="wmeter"><span style="width:${Math.min(100, (battle.waveIndex / Math.max(live.wave, 1)) * 100)}%"></span></div>
+          <div class="wsub"><span>지금 웨이브 ${battle.waveIndex}</span><span>클리어 확률 ${(live.clear * 100).toFixed(1)}%</span></div>` : ""}
           <div class="side">상대</div>${enemies.map(p => monHtml(p, false)).join("") || `<div class="hint">-</div>`}
           <div class="side">내 포켓몬</div>${mine.map(p => monHtml(p, true)).join("") || `<div class="hint">-</div>`}
           <div class="side" style="margin-top:8px">파티 ${party.filter(p => !p.isFainted()).length}/${party.length}</div>
@@ -469,6 +495,50 @@ class Agent {
       this.lastBattleHtml = html;
       this.battleEl.innerHTML = html;
     }
+  }
+
+  /** Forecast vs outcome: this run's forecast curve, and the error GRPO scores once a run ends. */
+  private renderForecast() {
+    const cur = this.fcLog.current();
+    if (!cur || !cur.points.length) {
+      return;
+    }
+    const pts = cur.points;
+    const maxW = Math.max(10, ...pts.map(p => Math.max(p[0], p[1])), cur.final ?? 0) + 2;
+    const W = 340;
+    const H = 110;
+    const x = (w: number) => 26 + ((w - 1) / Math.max(maxW - 1, 1)) * (W - 34);
+    const y = (w: number) => H - 16 - ((w - 1) / Math.max(maxW - 1, 1)) * (H - 26);
+    const line = pts.map((p, i) => `${i ? "L" : "M"}${x(p[0]).toFixed(1)},${y(p[1]).toFixed(1)}`).join(" ");
+    const ticks = [1, Math.round(maxW / 2), maxW].map(t => `<text x="2" y="${y(t) + 3}" fill="#6b7385" font-size="9">W${t}</text>`).join("");
+    const actual = cur.final !== undefined
+      ? `<line x1="26" x2="${W - 8}" y1="${y(cur.final)}" y2="${y(cur.final)}" stroke="#f87171" stroke-dasharray="4 3"/>
+         <text x="${W - 8}" y="${y(cur.final) - 3}" fill="#f87171" font-size="10" text-anchor="end">실제 W${cur.final}</text>`
+      : "";
+    const svg = `<svg viewBox="0 0 ${W} ${H}" width="100%" height="${H}" style="display:block">
+      ${ticks}
+      <line x1="${x(1)}" y1="${y(1)}" x2="${x(maxW)}" y2="${y(maxW)}" stroke="#3a4256" stroke-dasharray="2 3"/>
+      ${actual}
+      <path d="${line}" fill="none" stroke="#6ea8ff" stroke-width="2"/>
+      ${pts.map(p => `<circle cx="${x(p[0])}" cy="${y(p[1])}" r="2.2" fill="#6ea8ff"><title>웨이브 ${p[0]}에서 예측: W${p[1]} (클리어 ${(p[2] * 100).toFixed(1)}%)</title></circle>`).join("")}
+      <text x="${W - 8}" y="${H - 3}" fill="#6b7385" font-size="9" text-anchor="end">진행한 웨이브 →</text>
+    </svg>`;
+    const done = this.fcLog.runs.filter(r => r.final !== undefined);
+    const err = this.fcLog.waveError();
+    const brier = this.fcLog.clearBrier();
+    this.fcEl.innerHTML = `<h4>예측 vs 실제 결과<span class="sp"></span><span class="badge">${done.length}판 채점</span></h4>
+      <div class="side">이번 판: 웨이브마다 예측한 도달 웨이브 (파랑) · 점선 대각선 = 지금 웨이브</div>
+      ${svg}
+      ${done.length ? `<div class="cstats">
+        <div><b>${err === null ? "-" : err.toFixed(1)}</b><span>도달 웨이브 평균 오차</span></div>
+        <div><b>${brier === null ? "-" : brier.toFixed(3)}</b><span>클리어 확률 Brier</span></div>
+      </div>
+      <div class="runs">${done
+        .slice(-10)
+        .reverse()
+        .map(r => `<span class="chip ${r.cleared ? "win" : "lose"}">첫 예측 W${r.points[0][1]} → 실제 W${r.final}</span>`)
+        .join("")}</div>` : ""}
+      <div class="note">GRPO에서는 모델이 직접 쓴 예측을 이렇게 채점해요: 도달 웨이브 오차(|예측-실제|/20)와 클리어 확률 Brier. 0에 가까울수록 정확해요.</div>`;
   }
 
   private renderRuns() {
@@ -526,6 +596,8 @@ class Agent {
       const won = Boolean((phase as any).isVictory);
       this.runs.push({ wave, result: won ? "클리어" : "패배" });
       this.renderRuns();
+      this.fcLog.end(wave, won);
+      this.renderForecast();
       this.setStatus(`게임 종료: 웨이브 ${wave} ${won ? "클리어" : "패배"} · 다시 하려면 "새 게임"`);
       // One run per start: auto play stops here instead of starting another run.
       if (this.auto) {

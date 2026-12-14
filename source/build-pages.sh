@@ -3,7 +3,7 @@
 #   scripts/build-pages.sh [out_dir] [--with-audio]
 # - Logos marked NO-REUSE in the asset repo are replaced with plain fan-project logos; the intro video is dropped.
 # - Background music is left out by default (382 MB, mostly fair-use files); sound effects and cries stay.
-#   Pass --with-audio to keep the music too.
+#   Pass --with-audio to keep the music too (re-encoded to 80 kbps).
 # - Source maps are removed. A NOTICE with attribution and source links is written.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -27,6 +27,12 @@ ffmpeg -loglevel error -y -f lavfi -i color=c=black:s=320x180:d=0.3 -c:v libx264
   || echo "ffmpeg missing: intro video left out" >&2
 # The game fetches /manifest.json (cache-busting timestamps); an empty one avoids a 404.
 echo '{"manifest":{}}' > "$OUT/manifest.json"
+if [[ $WITH_AUDIO == 1 ]] && command -v ffmpeg >/dev/null; then
+  # Background music is ~190 kbps stereo (382 MB); 80 kbps keeps it listenable at well under half the size.
+  find "$OUT/audio/bgm" -name "*.mp3" -print0 | xargs -0 -P "$(nproc)" -I{} sh -c \
+    'ffmpeg -loglevel error -y -i "$1" -map 0:a -map_metadata -1 -c:a libmp3lame -b:a 80k "$1.tmp.mp3" && mv "$1.tmp.mp3" "$1"' _ {}
+  echo "background music re-encoded: $(du -sh "$OUT/audio/bgm" | cut -f1)"
+fi
 if [[ $WITH_AUDIO == 0 ]]; then
   # Drop background music, but keep the short jingles the game waits on: PartyHealPhase (after waves
   # 10, 20, ...) only continues when bw/heal finishes playing, so without it the screen stays black.

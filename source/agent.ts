@@ -100,6 +100,7 @@ class Agent {
       #prai-bar button:hover { border-color: #6ea8ff; }
       #prai-bar .lbl { font-size: 11px; color: #8b93a7; }
       #prai-bar button.on { background: #6ea8ff; color: #0b1020; border-color: #6ea8ff; font-weight: 700; }
+      .prai-preview { background: #2b2a14; border: 1px solid #6b6420; color: #ffe27a; border-radius: 6px; padding: 6px 8px; margin-bottom: 8px; font-size: 12px; }
       #prai-bar .br { flex-basis: 100%; height: 0; }
       #prai-bar .lbl { width: 56px; }
       #prai-bar .sep { width: 1px; height: 20px; background: #3a4256; margin: 0 2px; }
@@ -295,6 +296,7 @@ class Agent {
   private pickWeight: number | undefined;
   private stopTeaching = false;
   private stuckSig = "";
+  private previewSig = "";
   private stuckSince = 0;
   private pickSource: "model" | "rule" | undefined;
 
@@ -407,9 +409,26 @@ class Agent {
     } else {
       this.stuckSig = "";
     }
-    if (!d || (!this.auto && this.stepTokens <= 0 && !intro)) {
+    if (!d) {
+      this.previewSig = "";
       return;
     }
+    // Step mode: show what the AI is about to do first; "⏭ 한 단계" then carries it out.
+    if (!this.auto && this.stepTokens <= 0 && !intro) {
+      const sig = `${phaseName}|${d.kind}|${d.actions.map(a => a.id).join(",")}`;
+      if (sig !== this.previewSig) {
+        this.previewSig = sig;
+        const c = greedyChoice(d);
+        this.renderPanel(d, c.index, c.reason, c.probs, c.probSource);
+        const note = document.createElement("div");
+        note.className = "prai-preview";
+        note.textContent = `다음 행동 미리보기: "${d.actions[c.index].label}" · ⏭ 한 단계를 누르면 실행해요`;
+        this.panel.prepend(note);
+        this.setStatus(`웨이브 ${globalScene.currentBattle?.waveIndex ?? "-"} · 실행 대기 중`);
+      }
+      return;
+    }
+    this.previewSig = "";
     if (!intro) {
       this.stepTokens = Math.max(0, this.stepTokens - 1);
     }

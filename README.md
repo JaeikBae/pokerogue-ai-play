@@ -12,5 +12,5 @@ Play: https://jaeikbae.github.io/pokerogue-ai-play/
   (WebGPU) is in progress.
 
 Credits and licenses: see [NOTICE.txt](NOTICE.txt). PokeRogue is AGPL-3.0 (see [LICENSE](LICENSE));
-the AI overlay source and build scripts are in [source/](source/). PokeRogue logos and the background
-music are not included (only the short heal and evolution jingles the game waits on).
+the AI overlay source and build scripts are in [source/](source/). PokeRogue logos are not included;
+the background music is re-encoded at 80 kbps to keep the site small. Sound is off until you turn it on.

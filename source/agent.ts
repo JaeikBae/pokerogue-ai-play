@@ -99,6 +99,14 @@ class Agent {
     const qm = new URLSearchParams(location.search).get("praiMode");
     this.setAssist((qm ?? localStorage.getItem("praiMode")) === "assist");
     setInterval(() => this.loop(), 40);
+    // Never leave an action box on a screen that has moved on (e.g. the learn-move confirm box over the
+    // following "어느 기술을 잊게 하고싶은가?" message, where it would sit on the HP bar).
+    setInterval(() => {
+      if (this.boxMode !== null && globalScene.ui?.mode !== this.boxMode) {
+        this.boxMode = null;
+        this.hideBox();
+      }
+    }, 50);
     // Read-only state for automated UI tests (Playwright): which screen and phase the game is on.
     (window as any).praiDebug = () => ({
       mode: UiMode[globalScene.ui?.mode],
@@ -471,6 +479,8 @@ class Agent {
   }
 
   private showBox(box: Box | null, tag: string, preview = false, reason = "") {
+    // An action box belongs to the screen it was drawn on; preview boxes are recomputed every tick instead.
+    this.boxMode = preview ? null : (globalScene.ui?.mode ?? null);
     this.boxEl.classList.toggle("preview", preview);
     this.tagEl.classList.toggle("preview", preview);
     const c = this.getCanvas();
@@ -530,6 +540,7 @@ class Agent {
   private stuckSig = "";
   private previewSig = "";
   /** The previewed / recommended pick, and the UI mode of the screen the decision was found on. */
+  private boxMode: UiMode | null = null;
   private previewTarget: { d: Decision; action: LegalAction; reason: string; mode: UiMode } | null = null;
   private previewAt = 0;
   private stuckSince = 0;

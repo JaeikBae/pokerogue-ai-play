@@ -76,6 +76,8 @@ export function greedyChoice(d: Decision): PolicyChoice {
     return { index: 0, reason: "쓸 수 있는 기술이 없어 첫 번째 행동 선택" };
   }
   if (d.kind === "learn_move") {
+    // Status moves have power -1 (or 0): say "변화기" instead of a meaningless number.
+    const powerText = (p: number) => (p > 0 ? `위력 ${p}` : "변화기");
     // Replace the weakest damaging move if the new move hits harder; otherwise skip.
     const ctx = d.context as { pokemon: string; newMove: string; newMoveId: string };
     const phase = globalScene.phaseManager.getCurrentPhase() as any;
@@ -87,10 +89,10 @@ export function greedyChoice(d: Decision): PolicyChoice {
     if (newPower > powers[weakest]) {
       return {
         index: weakest,
-        reason: `${ctx.newMove}(위력 ${newPower})가 ${moves[weakest].name}(위력 ${powers[weakest]})보다 강함`,
+        reason: `${ctx.newMove}(${powerText(newPower)})가 ${moves[weakest].name}(${powerText(powers[weakest])})보다 강함`,
       };
     }
-    return { index: d.actions.length - 1, reason: `${ctx.newMove}(위력 ${newPower})가 지금 기술들보다 강하지 않음` };
+    return { index: d.actions.length - 1, reason: `${ctx.newMove}(${powerText(newPower)})가 지금 기술들보다 강하지 않음` };
   }
   if (d.kind === "target") {
     // Hit the enemy with the lowest HP.

@@ -64,6 +64,8 @@ interface Box {
 
 class Agent {
   auto = false;
+  /** Human plays; the AI only shows its recommendation for each decision. */
+  assist = false;
   stepTokens = 0;
   speed = 1;
   busy = false;
@@ -94,7 +96,16 @@ class Agent {
     const fromUrl = qs ? GAME_SPEEDS.findIndex(x => x.label === `${qs}×`) : -1;
     const g = fromUrl >= 0 ? fromUrl : Number(localStorage.getItem("praiGameSpeed") ?? 1);
     this.setGameSpeed(g >= 0 && g < GAME_SPEEDS.length ? g : 1);
+    const qm = new URLSearchParams(location.search).get("praiMode");
+    this.setAssist((qm ?? localStorage.getItem("praiMode")) === "assist");
     setInterval(() => this.loop(), 40);
+    // Read-only state for automated UI tests (Playwright): which screen and phase the game is on.
+    (window as any).praiDebug = () => ({
+      mode: UiMode[globalScene.ui?.mode],
+      phase: globalScene.phaseManager?.getCurrentPhase()?.phaseName,
+      optionsMode: (globalScene.ui?.getHandler() as any)?.optionsMode,
+      rec: this.previewTarget ? { kind: this.previewTarget.d.kind, id: this.previewTarget.action.id, mode: UiMode[this.previewTarget.mode] } : null,
+    });
     setInterval(() => this.renderBattle(), 400);
     window.addEventListener("resize", () => this.hideBox());
   }
@@ -115,6 +126,9 @@ class Agent {
       #prai-bar button { font: inherit; color: var(--fg); background: #232a3a; border: 1px solid #343d52; border-radius: 8px;
         padding: 5px 10px; cursor: pointer; white-space: nowrap; transition: background .12s, border-color .12s; }
       #prai-bar button:hover { border-color: var(--acc); }
+      #prai-confirm { background: #2b2414; border: 1px solid #6b5a20; border-radius: 8px; padding: 8px; color: #ffe8a3; font-size: 12px; }
+      #prai-confirm .row { display: flex; gap: 6px; margin-top: 6px; }
+      #prai-bar button:disabled { opacity: .35; cursor: default; border-color: #343d52; }
       #prai-bar button.on { background: var(--acc); color: #0b1020; border-color: var(--acc); font-weight: 700; }
       #prai-bar button.main { flex: 1; font-weight: 600; }
       #prai-bar button.icon { padding: 5px 8px; }
@@ -129,11 +143,12 @@ class Agent {
       #prai-status[data-state="end"]::before { background: var(--pick); }
       #prai-status[data-state="err"]::before { background: var(--bad); }
       #prai-status[data-state="err"] { color: var(--bad); }
-      #prai-box { position: fixed; z-index: 9998; border: 3px solid #ffd23f; border-radius: 6px; pointer-events: none;
-        box-shadow: 0 0 0 2px rgba(0,0,0,.55), 0 0 18px rgba(255,210,63,.65); display: none; transition: all .12s ease; }
-      #prai-box.preview { border-style: dashed; animation: prai-pulse .9s ease-in-out infinite alternate; }
-      #prai-tag.preview { background: #1b2233; color: #ffd23f; border: 1px solid #ffd23f; }
-      @keyframes prai-pulse { from { box-shadow: 0 0 0 2px rgba(0,0,0,.55), 0 0 6px rgba(255,210,63,.35); } to { box-shadow: 0 0 0 2px rgba(0,0,0,.55), 0 0 20px rgba(255,210,63,.8); } }
+      #prai-box { position: fixed; z-index: 9998; border: 4px solid #ffc400; border-radius: 4px; box-shadow: 0 0 0 2px rgba(0,0,0,.6); pointer-events: none;
+        background: rgba(255,200,40,.38); display: none; transition: all .12s ease; }
+      #prai-box.preview { animation: prai-pulse .9s ease-in-out infinite alternate; }
+      #prai-tag.preview { background: #1b2233; color: #ffd23f; border: 1px solid #ffd23f; white-space: normal; line-height: 1.35; }
+      #prai-tag.preview .r { display: block; color: #e8ebf2; font-weight: 400; font-size: 12px; margin-top: 2px; }
+      @keyframes prai-pulse { from { background: rgba(255,200,40,.22); } to { background: rgba(255,200,40,.45); } }
       #prai-tag { position: fixed; z-index: 9999; pointer-events: none; display: none; max-width: 420px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
         background: #ffd23f; color: #1a1400; font: 600 13px system-ui, "Malgun Gothic", sans-serif; padding: 4px 8px;
         border-radius: 5px; box-shadow: 0 2px 8px rgba(0,0,0,.45); }
@@ -222,13 +237,17 @@ class Agent {
       b.textContent = label;
       b.title = title;
       b.className = cls;
-      b.onclick = onClick;
+      b.onclick = () => {
+        onClick();
+        b.blur();
+      };
       parent.appendChild(b);
       return b;
     };
     const top = row();
     btn(top, "새 게임", () => this.newRun(), "새 런 시작", "main");
-    btn(top, "⏭ 한 단계", () => this.step(), "결정 하나만 진행 (Shift+→)", "main");
+    const stepBtn = btn(top, "⏭ 한 단계", () => this.step(), "결정 하나만 진행 (Shift+→)", "main");
+    stepBtn.id = "prai-step";
     const autoBtn = btn(top, "▶ 자동", () => this.toggleAuto(), "자동 진행 / 일시정지", "main");
     autoBtn.id = "prai-auto";
     // Sound starts muted (remembered per browser); the game's music keeps playing while paused otherwise.
@@ -254,6 +273,9 @@ class Agent {
       r.appendChild(seg);
       return seg;
     };
+    const modeSeg = segRow("플레이");
+    btn(modeSeg, "AI가 플레이", () => this.setAssist(false), "AI가 직접 플레이 (자동 / 한 단계)").dataset.mode = "ai";
+    btn(modeSeg, "내가 플레이 + AI 추천", () => this.setAssist(true), "직접 플레이하고, 결정마다 AI 추천과 이유를 봐요").dataset.mode = "assist";
     const aiSeg = segRow("AI 속도");
     SPEEDS.forEach((s, i) => {
       const b = btn(aiSeg, s.label, () => this.setSpeed(i), `AI 판단 속도 ${s.label}`);
@@ -314,7 +336,7 @@ class Agent {
     document.addEventListener(
       "keydown",
       e => {
-        if (e.key === "ArrowRight" && e.shiftKey) {
+        if (e.key === "ArrowRight" && e.shiftKey && !this.assist) {
           e.preventDefault();
           e.stopPropagation();
           this.step();
@@ -341,7 +363,33 @@ class Agent {
     (settings.general as any).gameSpeed = GAME_SPEEDS[i].value;
   }
 
+  /** Switch between the AI playing and the human playing with the AI's recommendation shown. */
+  private setAssist(on: boolean) {
+    this.assist = on;
+    localStorage.setItem("praiMode", on ? "assist" : "ai");
+    if (on && this.auto) {
+      this.toggleAuto();
+    }
+    this.stepTokens = 0;
+    this.previewSig = "";
+    this.previewTarget = null;
+    this.hideBox();
+    this.overlay.querySelectorAll<HTMLButtonElement>("button[data-mode]").forEach(b => {
+      b.classList.toggle("on", (b.dataset.mode === "assist") === on);
+    });
+    for (const id of ["prai-step", "prai-auto"]) {
+      const b = document.getElementById(id) as HTMLButtonElement | null;
+      if (b) {
+        b.disabled = on;
+      }
+    }
+    this.setStatus(on ? "직접 플레이 중 · 결정마다 AI 추천을 보여줘요" : "AI 플레이 모드");
+  }
+
   private toggleAuto() {
+    if (this.assist) {
+      return;
+    }
     this.auto = !this.auto;
     const b = document.getElementById("prai-auto")!;
     b.textContent = this.auto ? "⏸ 일시정지" : "▶ 자동";
@@ -350,12 +398,71 @@ class Agent {
   }
 
   private step() {
+    if (this.assist) {
+      return;
+    }
     this.stepTokens = 1;
   }
 
   private newRun() {
+    const phaseName = globalScene.phaseManager?.getCurrentPhase()?.phaseName ?? "";
+    const inRun = !!globalScene.currentBattle && !this.ended
+      && !["TitlePhase", "LoginPhase", "SelectGenderPhase", "GameOverPhase", "PostGameOverPhase"].includes(phaseName);
+    if (inRun) {
+      this.askAbandon();
+      return;
+    }
     this.wantNewRun = true;
     this.ended = false;
+  }
+
+  /** Small confirm inside the control bar (window.confirm would block the page). Auto play pauses while open. */
+  private askAbandon() {
+    if (document.getElementById("prai-confirm")) {
+      return;
+    }
+    const wasAuto = this.auto;
+    if (wasAuto) {
+      this.toggleAuto();
+    }
+    const wave = globalScene.currentBattle?.waveIndex ?? "-";
+    const box = document.createElement("div");
+    box.id = "prai-confirm";
+    box.innerHTML = `<div>진행 중인 런(웨이브 ${wave})을 버리고 새로 시작할까요?</div>`;
+    const row = document.createElement("div");
+    row.className = "row";
+    const mk = (label: string, cls: string, fn: () => void) => {
+      const b = document.createElement("button");
+      b.textContent = label;
+      b.className = cls;
+      b.onclick = () => {
+        box.remove();
+        fn();
+        b.blur();
+      };
+      row.appendChild(b);
+    };
+    mk("새로 시작", "main on", () => this.abandonRun());
+    mk("취소", "main", () => {
+      if (wasAuto && !this.auto) {
+        this.toggleAuto();
+      }
+    });
+    box.appendChild(row);
+    this.overlay.firstElementChild?.after(box);
+  }
+
+  /** Drop the current run the way the game's own "save and quit" leaves it (without saving), then start fresh. */
+  private abandonRun() {
+    this.previewSig = "";
+    this.previewTarget = null;
+    this.hideBox();
+    this.stepTokens = 0;
+    this.stopTeaching = false;
+    this.wantNewRun = true;
+    this.ended = false;
+    this.setStatus("지금 런을 끝내고 새 게임을 준비하는 중…");
+    globalScene.reset(true);
   }
 
   private setStatus(text: string) {
@@ -363,10 +470,25 @@ class Agent {
     this.refreshState();
   }
 
-  private showBox(box: Box | null, tag: string, preview = false) {
+  private showBox(box: Box | null, tag: string, preview = false, reason = "") {
     this.boxEl.classList.toggle("preview", preview);
     this.tagEl.classList.toggle("preview", preview);
     const c = this.getCanvas();
+    if (!box && preview && c && tag) {
+      const r = c.getBoundingClientRect();
+      this.boxEl.style.display = "none";
+      this.tagEl.textContent = tag;
+      if (reason) {
+        const sp = document.createElement("span");
+        sp.className = "r";
+        sp.textContent = `이유: ${reason}`;
+        this.tagEl.appendChild(sp);
+      }
+      this.tagEl.style.display = "block";
+      this.tagEl.style.maxWidth = `${Math.min(420, r.width - 16)}px`;
+      Object.assign(this.tagEl.style, { left: `${r.left + 8}px`, top: `${r.top + 8}px` });
+      return;
+    }
     if (!box || !c) {
       this.hideBox();
       return;
@@ -381,6 +503,12 @@ class Agent {
     const h = box.h * sy + pad * 2;
     Object.assign(this.boxEl.style, { display: "block", left: `${left}px`, top: `${top}px`, width: `${w}px`, height: `${h}px` });
     this.tagEl.textContent = tag;
+    if (preview && reason) {
+      const r = document.createElement("span");
+      r.className = "r";
+      r.textContent = `이유: ${reason}`;
+      this.tagEl.appendChild(r);
+    }
     this.tagEl.style.display = "block";
     this.tagEl.style.maxWidth = `${Math.min(420, r.width - 8)}px`;
     const tw = this.tagEl.offsetWidth;
@@ -401,7 +529,8 @@ class Agent {
   private stopTeaching = false;
   private stuckSig = "";
   private previewSig = "";
-  private previewTarget: { d: Decision; action: LegalAction } | null = null;
+  /** The previewed / recommended pick, and the UI mode of the screen the decision was found on. */
+  private previewTarget: { d: Decision; action: LegalAction; reason: string; mode: UiMode } | null = null;
   private previewAt = 0;
   private stuckSince = 0;
   private pickSource: "model" | "rule" | undefined;
@@ -593,9 +722,6 @@ class Agent {
       }
       return;
     }
-    if (this.wantNewRun && phaseName !== "TitlePhase") {
-      this.setStatus("타이틀 화면에서 시작할 수 있어요 (현재 런 진행 중)");
-    }
 
     if (phaseName === "GameOverPhase" && !this.ended) {
       this.ended = true;
@@ -611,6 +737,11 @@ class Agent {
         this.toggleAuto();
       }
       this.stepTokens = 0;
+    }
+
+    if (this.assist) {
+      this.assistTick(phaseName);
+      return;
     }
 
     // "Press A to continue" messages: advance at the chosen pace.
@@ -646,8 +777,17 @@ class Agent {
       this.stuckSig = "";
     }
     if (!d) {
-      if (this.previewSig) {
+      // Step mode, human opened a submenu of the previewed decision: keep pointing at the pick there.
+      if (!this.auto && this.previewTarget && phaseName === this.previewTarget.d.phase) {
+        if (Date.now() - this.previewAt > 200) {
+          this.previewAt = Date.now();
+          this.showPreviewBox(false);
+        }
+        return;
+      }
+      if (this.previewSig || this.previewTarget) {
         this.previewSig = "";
+        this.previewTarget = null;
         this.hideBox();
       }
       return;
@@ -661,11 +801,11 @@ class Agent {
         this.renderPanel(d, c.index, c.reason, c.probs, c.probSource, true, c.forecast);
         const note = document.createElement("div");
         note.className = "prai-preview";
-        note.textContent = `다음 행동 미리보기: "${d.actions[c.index].label}" · ⏭ 한 단계를 누르면 실행해요`;
+        note.textContent = `다음 행동: "${d.actions[c.index].label}"`;
         this.decEl.prepend(note);
-        this.setStatus(`웨이브 ${globalScene.currentBattle?.waveIndex ?? "-"} · 실행 대기 중`);
+        this.setStatus(`웨이브 ${globalScene.currentBattle?.waveIndex ?? "-"} · 다음 행동 미리보기`);
         // Point at it on the game screen too (dashed box), before anything is pressed.
-        this.previewTarget = { d, action: d.actions[c.index] };
+        this.previewTarget = { d, action: d.actions[c.index], reason: c.reason, mode: globalScene.ui.mode };
         this.showPreviewBox(true);
         this.previewAt = Date.now();
       } else if (this.previewTarget && Date.now() - this.previewAt > 250) {
@@ -730,7 +870,55 @@ class Agent {
   /** Step mode: box the element the next step will press, on the screen that is showing now. moveCursor puts
    * the game's own cursor there too (done once per decision). The first screen of a multi-screen action is
    * boxed (e.g. "싸운다" for a move); the tag names the final choice. */
-  private showPreviewBox(moveCursor: boolean) {
+  /**
+   * Assist mode: the human presses every button. Each time a new decision shows up (also a new turn with the
+   * same options) the AI's pick is computed once and pointed at, without touching the game's cursor. While the
+   * human is inside the sub-menus of a battle command (fight / party / ball), the recommendation stays and the
+   * box moves to the matching entry there; it clears once the game moves on to something that is no decision.
+   */
+  private assistTick(phaseName: string) {
+    const ui = globalScene.ui;
+    let d = phaseName === "SelectGenderPhase" ? null : detectDecision(false);
+    // Human went straight into the move / party / ball menu of a new turn: still recommend for this turn.
+    if (!d && phaseName === "CommandPhase" && [UiMode.FIGHT, UiMode.PARTY, UiMode.BALL].includes(ui.mode)
+      && (!this.previewTarget || this.previewTarget.d.kind !== "command")) {
+      d = commandDecision();
+    }
+    if (d) {
+      const turn = globalScene.currentBattle?.turn ?? 0;
+      const sig = `A|${phaseName}|${d.kind}|${turn}|${d.actions.map(a => `${a.id}=${a.label}`).join(",")}`;
+      if (sig !== this.previewSig) {
+        this.previewSig = sig;
+        const c = greedyChoice(d);
+        this.renderPanel(d, c.index, c.reason, c.probs, c.probSource, false, c.forecast);
+        const note = document.createElement("div");
+        note.className = "prai-preview";
+        note.textContent = `AI 추천: "${d.actions[c.index].label}"`;
+        this.decEl.prepend(note);
+        this.previewTarget = { d, action: d.actions[c.index], reason: c.reason, mode: globalScene.ui.mode };
+        this.setStatus(`웨이브 ${globalScene.currentBattle?.waveIndex ?? "-"} · 직접 플레이 중`);
+        this.previewAt = 0;
+      }
+    } else {
+      const t = this.previewTarget;
+      const inSubmenu = !!t && phaseName === t.d.phase && ui.mode !== UiMode.MESSAGE;
+      if (!inSubmenu) {
+        if (this.previewSig || this.previewTarget) {
+          this.previewSig = "";
+          this.previewTarget = null;
+          this.hideBox();
+        }
+        return;
+      }
+    }
+    // Follow menus as they open and slide.
+    if (Date.now() - this.previewAt > 200) {
+      this.previewAt = Date.now();
+      this.showPreviewBox(false, "AI 추천");
+    }
+  }
+
+  private showPreviewBox(moveCursor: boolean, prefix = "다음") {
     const t = this.previewTarget;
     if (!t) {
       return;
@@ -745,8 +933,23 @@ class Agent {
       }
     };
     let box: Box | null = null;
+    const mode = globalScene.ui.mode;
+    // Sub-screens reached from the decision's own screen (move list, party option menu, summary, ...):
+    // the box follows the recommendation into them instead of disappearing.
+    if (mode === UiMode.MESSAGE) {
+      // A message between screens (e.g. "어느 기술을 잊게 하고싶은가?"): nothing of the pick is on screen.
+      this.hideBox();
+      return;
+    }
+    let sub = this.submenuBox(d, kind, n, mode, h);
+    if (sub === undefined && mode !== t.mode) {
+      sub = null; // another screen we don't map: tag only, never the old screen's bounds
+    }
     try {
-      switch (d.kind) {
+      switch (sub !== undefined ? "sub" : d.kind) {
+        case "sub":
+          box = sub ?? null;
+          break;
         case "command": {
           const idx = kind === "move" || kind === "struggle" ? Command.FIGHT : kind === "ball" ? Command.BALL : Command.POKEMON;
           cur(idx);
@@ -790,7 +993,37 @@ class Agent {
     } catch {
       box = null;
     }
-    this.showBox(box, `다음 ▶ ${action.label.split(":")[0]} · ⏭ 누르면 실행`, true);
+    this.showBox(box, `${prefix} ▶ ${action.label.split(":")[0]}`, true, t.reason);
+  }
+
+  /**
+   * Box for a screen that is not the decision's own one, or undefined when the current screen is the
+   * decision's own screen (the caller then boxes it as usual). null = nothing to box here (tag only).
+   */
+  private submenuBox(d: Decision, kind: string, n: number, mode: UiMode, h: any): Box | null | undefined {
+    if (d.kind === "command") {
+      if (mode === UiMode.COMMAND) {
+        return undefined;
+      }
+      if (mode === UiMode.FIGHT) {
+        return kind === "move" || kind === "struggle" ? boundsOf(h.movesContainer?.list?.[kind === "struggle" ? 0 : n]) : null;
+      }
+      if (mode === UiMode.PARTY) {
+        if (kind !== "switch") {
+          return null;
+        }
+        return h.optionsMode ? topOptionBounds(h) : boundsOf(h.partySlots?.[n]);
+      }
+      return null; // ball list, target select, ...: the tag still says what the AI picked
+    }
+    if (d.kind === "faint_switch" || d.kind === "release" || d.kind === "item_target") {
+      // "포켓몬을 어떻게 하겠습니까?" option menu on top of the party list: the AI takes the first option.
+      return mode === UiMode.PARTY && h.optionsMode ? topOptionBounds(h) : undefined;
+    }
+    if (d.kind === "learn_move" && mode === UiMode.SUMMARY) {
+      return kind === "skip" ? null : boundsOf(h.moveRowsContainer?.list?.[n]) ?? boundsOf(h.moveCursorObj, 200);
+    }
+    return undefined;
   }
 
   private async perform(d: Decision, action: LegalAction, reason: string) {
@@ -957,7 +1190,9 @@ class Agent {
     scene.phaseManager.pushNew("EncounterPhase", false);
     selectStarterPhase.initBattle(starters as any);
     this.setStatus("새 게임 시작");
-    if (!this.auto && this.stepTokens === 0) {
+    if (this.assist) {
+      this.decEl.innerHTML = `<h4>AI 판단</h4><div class="hint">직접 플레이하세요. 결정마다 AI 추천과 이유가 여기와 게임 화면에 떠요.</div>`;
+    } else if (!this.auto && this.stepTokens === 0) {
       this.decEl.innerHTML = `<h4>AI 판단</h4><div class="hint">"⏭ 한 단계" 또는 "▶ 자동"을 누르세요.</div>`;
     }
   }
@@ -967,7 +1202,7 @@ class Agent {
 
 // #region decision detection (mirrors env/driver.ts, read-only)
 
-function detectDecision(): Decision | null {
+function detectDecision(act = true): Decision | null {
   const ui = globalScene.ui;
   const handler = ui.getHandler() as any;
   const mode = ui.mode;
@@ -981,7 +1216,9 @@ function detectDecision(): Decision | null {
   if (mode === UiMode.TARGET_SELECT && handler.targetSelectCallback) {
     const targets = (handler.targets ?? []) as number[];
     if (handler.isMultipleTargets || targets.length <= 1) {
-      handler.processInput(Button.ACTION);
+      if (act) {
+        handler.processInput(Button.ACTION);
+      }
       return null;
     }
     const field = [...globalScene.getPlayerField(), ...globalScene.getEnemyField()];
@@ -1279,3 +1516,13 @@ function monHtml(p: Pokemon, isPlayer: boolean): string {
 }
 
 // #endregion
+
+/** The top entry of the party screen's option menu (보낸다 / 사용한다 / ...), which the AI's pick confirms. */
+function topOptionBounds(h: any): Box | null {
+  const texts = ((h.optionsContainer?.list ?? []) as any[]).filter(o => typeof o?.text === "string" && o.text.trim() && o.visible !== false);
+  if (!texts.length) {
+    return null;
+  }
+  const top = texts.reduce((a, b) => (b.y < a.y ? b : a));
+  return boundsOf(top, 60);
+}

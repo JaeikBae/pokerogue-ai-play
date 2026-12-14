@@ -31,7 +31,13 @@ import { SelectStarterPhase } from "#phases/select-starter-phase";
 import { getStarterMoves } from "#ui/utils/starter-select-ui-utils";
 import { PartyOption } from "#ui/handlers/party-ui-handler";
 import { TmModifierType } from "#modifiers/modifier-type";
-import { greedyChoice } from "./policies";
+import { getPokeballName } from "#data/pokeball";
+import { greedyChoice, type PolicyChoice } from "./policies";
+import { BrowserModel, MODEL_LABEL, chatml } from "./llm";
+import { buildMessages, observeFrame } from "./prompt";
+
+/** Decision kinds in the model's training data (python/distill.py play records); the rest use the rule policy. */
+const MODEL_KINDS = new Set(["command", "target", "reward", "item_target", "learn_move", "faint_switch"]);
 import { type Forecast, ForecastLog, estimateForecast } from "./forecast";
 import type { Decision, LegalAction } from "./types";
 
@@ -78,6 +84,8 @@ class Agent {
   private panel!: HTMLDivElement;
   private battleEl!: HTMLDivElement;
   private decEl!: HTMLDivElement;
+  private modelEl!: HTMLDivElement;
+  private model = new BrowserModel(() => this.renderModel());
   private histEl!: HTMLOListElement;
   private runsEl!: HTMLDivElement;
   private history: { wave: number | string; kind: string; label: string; pct: number | null; fc: number | null }[] = [];
@@ -111,7 +119,17 @@ class Agent {
       phase: globalScene.phaseManager?.getCurrentPhase()?.phaseName,
       optionsMode: (globalScene.ui?.getHandler() as any)?.optionsMode,
       rec: this.previewTarget ? { kind: this.previewTarget.d.kind, id: this.previewTarget.action.id, mode: UiMode[this.previewTarget.mode] } : null,
+      model: { state: this.model.state, ...this.model.stats, last: this.model.last },
     });
+    /** The decision on screen as the env driver's frame, plus the exact model prompt (for parity checks with prompt.py). */
+    (window as any).praiFrame = () => {
+      const d = detectDecision(false);
+      if (!d) {
+        return null;
+      }
+      const obs = observeFrame();
+      return { frame: JSON.parse(JSON.stringify({ obs, decision: d })), prompt: chatml(buildMessages(obs, d)) };
+    };
     setInterval(() => this.renderBattle(), 400);
     window.addEventListener("resize", () => this.hideBox());
   }
@@ -307,6 +325,9 @@ class Agent {
     };
     this.battleEl = card(`<h4>배틀 상황</h4><div class="hint">게임이 시작되면 양쪽 포켓몬이 여기 보여요.</div>`) as HTMLDivElement;
     this.decEl = card(`<h4>AI 판단</h4><div class="hint">"새 게임"을 누르면 AI가 플레이를 시작해요.</div>`) as HTMLDivElement;
+    this.modelEl = card("") as HTMLDivElement;
+    this.renderModel();
+    void this.model.load();
     const hist = card(`<h4>최근 결정<span class="sp"></span><span class="badge" id="prai-hcount">0</span></h4>`);
     this.histEl = document.createElement("ol");
     this.histEl.className = "hist";
@@ -319,8 +340,8 @@ class Agent {
     info.appendChild(this.runsEl);
     info.insertAdjacentHTML("beforeend", `
       <div class="keys"><kbd>Shift</kbd>+<kbd>→</kbd> 한 단계 진행</div>
-      <div class="note">지금 AI는 학습된 모델이 아니라 간단한 규칙(기대 데미지가 가장 큰 기술 등)으로 움직이는 기본 정책이에요.
-      스스로 판단하고 설명하는 언어 모델을 학습 중이고, 끝나면 이 자리에 붙어요.</div>
+      <div class="note">AI는 강화학습(GRPO 10회)한 4B 모델을 0.6B로 증류한 언어 모델이에요. 브라우저에서 WebGPU로 직접 돌아가고,
+      모델을 쓸 수 없거나 답이 형식에 안 맞으면 간단한 규칙(기대 데미지가 가장 큰 기술 등)으로 대신 골라요.</div>
       <div class="note">비공식 비상업 팬 프로젝트 · 게임: PokeRogue (pagefaultgames, AGPL-3.0)</div>`);
     document.body.appendChild(this.panel);    // The control bar wraps to several rows; start the panel right below it.
     const placePanel = () => {
@@ -517,7 +538,7 @@ class Agent {
     const wave = globalScene.currentBattle?.waveIndex ?? "-";
     const kind = kindLabel[d.kind] ?? d.kind;
     const srcBadge = source === "model"
-      ? `<span class="badge model">언어 모델</span>`
+      ? `<span class="badge model">${MODEL_LABEL}</span>`
       : `<span class="badge rule">규칙 기반</span>`;
     const pickLabel = d.actions[pick]?.label ?? "";
     const fc: Forecast | null = forecast ?? estimateForecast();
@@ -761,7 +782,10 @@ class Agent {
     }
     this.busy = true;
     try {
-      const choice = greedyChoice(d);
+      const choice = await this.decide(d);
+      if (this.ended || detectDecision(false)?.actions.map(a => a.id).join() !== d.actions.map(a => a.id).join()) {
+        return; // the screen changed while the model was thinking (e.g. the human picked)
+      }
       const action = d.actions[choice.index];
       this.renderPanel(d, choice.index, choice.reason, choice.probs, choice.probSource, false, choice.forecast);
       this.pickWeight = choice.probs?.[choice.index];
@@ -799,6 +823,63 @@ class Agent {
     handler?.processInput?.(Button.ACTION);
   }
 
+  /** The model's pick when it is loaded and answers in form; otherwise the rule policy (and the panel says why). */
+  private rewardSeen = new Map<string, number>();
+
+  private async decide(d: Decision): Promise<PolicyChoice & { note?: string }> {
+    // A reward whose use is cancelled (e.g. Memory Mushroom, then "don't learn") comes back on the same screen;
+    // the third time in a wave, skip it instead of going round again.
+    if (d.kind === "reward") {
+      const key = `${globalScene.currentBattle?.waveIndex}|${d.actions.map(a => a.label).join("|")}`;
+      const n = (this.rewardSeen.get(key) ?? 0) + 1;
+      if (this.rewardSeen.size > 50) {
+        this.rewardSeen.clear();
+      }
+      this.rewardSeen.set(key, n);
+      const skip = d.actions.findIndex(a => a.id === "skip");
+      if (n >= 3 && skip >= 0) {
+        return { index: skip, reason: "같은 보상 화면이 반복돼서(아이템 사용이 취소됨) 이번 보상은 건너뛰어요." };
+      }
+    }
+    // Only the decision kinds the model was trained on go to it. Yes/no prompts ("switch before the next wave?",
+    // "leave without an item?"), release and mystery-event options never (or almost never) came up in the env
+    // driver's runs, and before a run starts (the one-time gender question) there is no game state at all.
+    if (this.model.state === "ready" && globalScene.currentBattle && MODEL_KINDS.has(d.kind)) {
+      try {
+        const a = await this.model.choose(d);
+        this.renderModel();
+        if (a) {
+          return { index: a.index, reason: a.reason, forecast: a.forecast, probSource: "model" };
+        }
+        const c = greedyChoice(d);
+        return { ...c, reason: `(모델 답이 형식에 맞지 않아 규칙으로 대신 골랐어요) ${c.reason}` };
+      } catch (e) {
+        console.error("[pokerogue-ai] model failed", e);
+      }
+    }
+    return greedyChoice(d);
+  }
+
+  private renderModel() {
+    const m = this.model;
+    if (!this.modelEl) {
+      return;
+    }
+    const pct = Math.round(m.progress * 100);
+    const s = m.stats;
+    const body = {
+      idle: `<div class="hint">모델 준비 중…</div>`,
+      nogpu: `<div class="hint">이 브라우저는 WebGPU를 지원하지 않아 규칙 기반 AI로 플레이해요. (Chrome·Edge 최신 버전 권장)</div>`,
+      loading: `<div class="hint">처음 한 번만 모델 파일(약 330MB)을 받아요. 받는 동안은 규칙 기반 AI가 대신 플레이해요.</div>
+        <div class="pbar"><span style="width:${pct}%"></span></div><div class="hint">${pct}% · ${esc(m.progressText.slice(0, 90))}</div>`,
+      ready: `<div class="hint">브라우저에서 실행 중 · 결정 ${s.n}번${s.n ? ` · 평균 ${Math.round(s.totalMs / s.n)}ms` : ""}${
+        s.invalid ? ` · 형식 오류 ${s.invalid}번(규칙으로 대체)` : ""}</div>`,
+      error: `<div class="hint">모델을 불러오지 못해 규칙 기반 AI로 플레이해요. (${esc(m.error.slice(0, 120))})</div>`,
+    }[m.state];
+    const badge = m.state === "ready" ? `<span class="badge model">${MODEL_LABEL}</span>` : `<span class="badge rule">규칙 기반</span>`;
+    this.modelEl.innerHTML = `<h4>AI 모델<span class="sp"></span>${badge}</h4>${body}`;
+  }
+
   private think(): Promise<void> {
     return wait(SPEEDS[this.speed].think);
   }
@@ -829,15 +910,23 @@ class Agent {
       const sig = `A|${phaseName}|${d.kind}|${turn}|${d.actions.map(a => `${a.id}=${a.label}`).join(",")}`;
       if (sig !== this.previewSig) {
         this.previewSig = sig;
-        const c = greedyChoice(d);
-        this.renderPanel(d, c.index, c.reason, c.probs, c.probSource, true, c.forecast);
-        const note = document.createElement("div");
-        note.className = "prai-preview";
-        note.textContent = `AI 추천: "${d.actions[c.index].label}"`;
-        this.decEl.prepend(note);
-        this.previewTarget = { d, action: d.actions[c.index], reason: c.reason, mode: globalScene.ui.mode };
-        this.setStatus(`웨이브 ${globalScene.currentBattle?.waveIndex ?? "-"} · AI 추천 (⏭ 한 단계 / 직접 선택)`);
-        this.previewAt = 0;
+        const mode = globalScene.ui.mode;
+        if (this.model.state === "ready") {
+          this.setStatus(`웨이브 ${globalScene.currentBattle?.waveIndex ?? "-"} · AI 생각 중…`);
+        }
+        void this.decide(d).then(c => {
+          if (this.previewSig !== sig) {
+            return; // already moved on
+          }
+          this.renderPanel(d, c.index, c.reason, c.probs, c.probSource, true, c.forecast);
+          const note = document.createElement("div");
+          note.className = "prai-preview";
+          note.textContent = `AI 추천: "${d.actions[c.index].label}"`;
+          this.decEl.prepend(note);
+          this.previewTarget = { d, action: d.actions[c.index], reason: c.reason, mode };
+          this.setStatus(`웨이브 ${globalScene.currentBattle?.waveIndex ?? "-"} · AI 추천 (⏭ 한 단계 / 직접 선택)`);
+          this.previewAt = 0;
+        });
       }
     } else {
       const t = this.previewTarget;
@@ -1123,6 +1212,10 @@ class Agent {
     if (q.has("praiLevel")) {
       (activeOverrides as any).STARTING_LEVEL_OVERRIDE = Number(q.get("praiLevel"));
     }
+    if (q.has("praiReward")) {
+      // Debug: ?praiReward=MEMORY_MUSHROOM offers that reward after every wave.
+      (activeOverrides as any).ITEM_REWARD_OVERRIDE = [{ name: q.get("praiReward") }];
+    }
     const starters = makeStarters([SpeciesId.BULBASAUR, SpeciesId.CHARMANDER, SpeciesId.SQUIRTLE]);
     scene.seed = Math.random().toString(36).slice(2, 12);
     scene.resetSeed();
@@ -1169,6 +1262,7 @@ function detectDecision(act = true): Decision | null {
         const p = field.find(f => f.getBattlerIndex() === t);
         return { id: `target:${t}`, label: `${t >= 2 ? "상대" : "아군"} ${p?.name ?? t}` };
       }),
+      context: { fieldIndex: handler.fieldIndex },
     };
   }
   if (mode === UiMode.PARTY && handler.selectCallback && !handler.optionsMode) {
@@ -1206,7 +1300,7 @@ function detectDecision(act = true): Decision | null {
     const actions = options
       .map((o, i) => ({ id: `opt:${i}`, label: stripTags(o.label) }))
       .filter(a => !["능력치를 본다", "포켓몬도감", "Summary", "Pokédex"].includes(a.label));
-    return { kind: mode === UiMode.CONFIRM ? "confirm" : "option", phase: phaseName, actions };
+    return { kind: mode === UiMode.CONFIRM ? "confirm" : "option", phase: phaseName, actions, context: { text: lastMessage() } };
   }
   if (mode === UiMode.MYSTERY_ENCOUNTER && phaseName === "MysteryEncounterPhase") {
     const enc = globalScene.currentBattle.mysteryEncounter as any;
@@ -1214,7 +1308,7 @@ function detectDecision(act = true): Decision | null {
     return {
       kind: "option",
       phase: phaseName,
-      actions: opts.map((o: any, i: number) => ({ id: `me:${i}`, label: stripTags(String(o?.dialogue?.buttonLabel ?? `선택지 ${i + 1}`)) })),
+      actions: opts.map((o: any, i: number) => ({ id: `me:${i}`, label: stripTags(String(o?.dialogue?.buttonLabel ?? `option ${i + 1}`)) })),
     };
   }
   return null;
@@ -1233,11 +1327,24 @@ function commandDecision(): Decision {
   if (actions.length === 0) {
     actions.push({ id: "struggle", label: "발버둥" });
   }
-  globalScene.getPlayerParty().forEach((p, i) => {
-    if (i >= globalScene.currentBattle.getBattlerCount() && p.isAllowedInBattle() && !p.isFainted()) {
-      actions.push({ id: `switch:${i}`, label: `교체: ${p.name}` });
+  // Same actions, labels and order as env/driver.ts (the model was trained on those prompts).
+  const trapped = !pokemon.isTrapped ? false : pokemon.isTrapped();
+  if (!trapped) {
+    globalScene.getPlayerParty().forEach((p, i) => {
+      if (i >= globalScene.currentBattle.getBattlerCount() && p.isAllowedInBattle() && !p.isFainted()) {
+        actions.push({ id: `switch:${i}`, label: `교체: ${p.name}` });
+      }
+    });
+  }
+  const battle = globalScene.currentBattle;
+  if (battle.battleType === 0 /* WILD */ && !battle.isBattleMysteryEncounter?.()) {
+    const counts = globalScene.pokeballCounts;
+    for (const ball of Object.keys(counts).map(Number)) {
+      if (counts[ball] > 0) {
+        actions.push({ id: `ball:${ball}`, label: `${getPokeballName(ball)} 던지기 (${counts[ball]}개)` });
+      }
     }
-  });
+  }
   return { kind: "command", phase: "CommandPhase", actions, context: { fieldIndex } };
 }
 
@@ -1259,6 +1366,13 @@ function partyDecision(kind: Decision["kind"], handler: any): Decision {
           if (m && (!moveFilter || moveFilter(m) === null)) {
             actions.push({ id: `party:${i}:${PartyOption.MOVE_1 + j}`, label: `${p.name} - ${m.getMove().name}` });
           }
+        });
+      } else if (handler.partyUiMode === PartyUiMode.REMEMBER_MOVE_MODIFIER) {
+        // Memory Mushroom: pick a pokemon and a move to remember (as env/driver.ts; without it the game loops
+        // back to the reward screen after a bare pokemon pick).
+        (p.getLearnableLevelMoves() as unknown as [number, MoveId][]).forEach((lm, j) => {
+          const moveId = Array.isArray(lm) ? lm[1] : (lm as unknown as MoveId);
+          actions.push({ id: `party:${i}:${j}`, label: `${p.name} - ${allMoves[moveId]?.name} 다시 배우기` });
         });
       } else {
         actions.push({ id: `party:${i}`, label: p.name });
@@ -1339,6 +1453,11 @@ function makeStarters(species: SpeciesId[]) {
       moveset: getStarterMoves(speciesId as any, p.formIndex).slice(0, 4),
     };
   });
+}
+
+function lastMessage(): string {
+  const h = globalScene.ui.getMessageHandler?.() as any;
+  return stripTags(String(h?.message?.text ?? ""));
 }
 
 function stripTags(s: string): string {

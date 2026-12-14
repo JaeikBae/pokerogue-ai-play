@@ -33,11 +33,21 @@ import type { Decision, LegalAction } from "./types";
 const LANG = "ko";
 
 const SPEEDS = [
-  { label: "1×", think: 1400, msg: 700, game: GameSpeed.NORMAL },
-  { label: "2×", think: 700, msg: 350, game: GameSpeed.FAST },
-  { label: "5×", think: 280, msg: 120, game: GameSpeed.TURBO },
-  { label: "10×", think: 120, msg: 40, game: GameSpeed.TURBO },
-  { label: "최대", think: 0, msg: 0, game: GameSpeed.TURBO },
+  { label: "1×", think: 1400, msg: 700 },
+  { label: "2×", think: 700, msg: 350 },
+  { label: "5×", think: 280, msg: 120 },
+  { label: "10×", think: 120, msg: 40 },
+  { label: "최대", think: 0, msg: 0 },
+];
+/** Game animation speed, separate from the AI's pacing. The game divides every tween/timer duration by
+ * settings.general.gameSpeed, where NORMAL (3) is the game's own 1x; values above TURBO (5) go past what
+ * the game's settings menu offers. */
+const GAME_SPEEDS = [
+  { label: "1×", value: GameSpeed.NORMAL },
+  { label: "2×", value: 6 },
+  { label: "3×", value: 9 },
+  { label: "5×", value: 15 },
+  { label: "10×", value: 30 },
 ];
 
 interface Box {
@@ -66,6 +76,11 @@ class Agent {
   install() {
     this.buildUi();
     this.setSpeed(1);
+    // ?praiGameSpeed=5 (a multiplier from GAME_SPEEDS) wins over the remembered choice, for automated tests.
+    const qs = new URLSearchParams(location.search).get("praiGameSpeed");
+    const fromUrl = qs ? GAME_SPEEDS.findIndex(x => x.label === `${qs}×`) : -1;
+    const g = fromUrl >= 0 ? fromUrl : Number(localStorage.getItem("praiGameSpeed") ?? 1);
+    this.setGameSpeed(g >= 0 && g < GAME_SPEEDS.length ? g : 1);
     setInterval(() => this.loop(), 40);
     window.addEventListener("resize", () => this.hideBox());
   }
@@ -82,7 +97,10 @@ class Agent {
       #prai-bar button { font: inherit; color: #e8ebf2; background: #262c3a; border: 1px solid #3a4256; border-radius: 6px;
         padding: 4px 9px; cursor: pointer; }
       #prai-bar button:hover { border-color: #6ea8ff; }
+      #prai-bar .lbl { font-size: 11px; color: #8b93a7; }
       #prai-bar button.on { background: #6ea8ff; color: #0b1020; border-color: #6ea8ff; font-weight: 700; }
+      #prai-bar .br { flex-basis: 100%; height: 0; }
+      #prai-bar .lbl { width: 56px; }
       #prai-bar .sep { width: 1px; height: 20px; background: #3a4256; margin: 0 2px; }
       #prai-status { color: #9aa3b8; font-size: 12px; margin-left: 4px; width: 100%; }
       #prai-box { position: fixed; z-index: 9998; border: 3px solid #ffd23f; border-radius: 6px; pointer-events: none;
@@ -130,17 +148,34 @@ class Agent {
     const autoBtn = btn("▶ 자동", () => this.toggleAuto(), "자동 진행 / 일시정지 (Space)");
     autoBtn.id = "prai-auto";
     sep();
+    const label = (t: string) => {
+      const br = document.createElement("div");
+      br.className = "br";
+      bar.appendChild(br);
+      const l = document.createElement("span");
+      l.className = "lbl";
+      l.textContent = t;
+      bar.appendChild(l);
+    };
+    const firstRowEnd = bar.lastElementChild;
+    label("AI 속도");
     SPEEDS.forEach((s, i) => {
-      const b = btn(s.label, () => this.setSpeed(i), `속도 ${s.label}`);
+      const b = btn(s.label, () => this.setSpeed(i), `AI 판단 속도 ${s.label}`);
       b.dataset.speed = String(i);
     });
-    sep();
+    label("게임 속도");
+    GAME_SPEEDS.forEach((s, i) => {
+      const b = btn(s.label, () => this.setGameSpeed(i), `게임 애니메이션 속도 ${s.label}`);
+      b.dataset.gspeed = String(i);
+    });
     // Sound starts muted (remembered per browser); the game's music keeps playing while paused otherwise.
     const muted = () => localStorage.getItem("praiMuted") !== "0";
     const soundBtn = btn("", () => {
       localStorage.setItem("praiMuted", muted() ? "0" : "1");
       applySound();
     }, "게임 소리 켜기 / 끄기");
+    // Keep sound on the first row (new game / step / auto), speeds on their own rows.
+    firstRowEnd?.after(soundBtn);
     const applySound = () => {
       globalScene.sound.mute = muted();
       soundBtn.textContent = muted() ? "🔇 소리 꺼짐" : "🔊 소리 켜짐";
@@ -165,6 +200,13 @@ class Agent {
       스스로 판단하고 설명하는 언어 모델을 학습 중이고, 끝나면 이 자리에 붙어요.</div>
       <div class="note">비공식 비상업 팬 프로젝트 · 게임: PokeRogue (pagefaultgames, AGPL-3.0)</div>`;
     document.body.appendChild(this.panel);
+    // The control bar wraps to several rows; start the panel right below it.
+    const placePanel = () => {
+      this.panel.style.top = `${Math.ceil(bar.getBoundingClientRect().bottom) + 8}px`;
+    };
+    placePanel();
+    window.addEventListener("resize", placePanel);
+    new ResizeObserver(placePanel).observe(bar);
     setTimeout(() => { globalScene.game.scale.refresh(); window.dispatchEvent(new Event("resize")); }, 50);
 
     document.addEventListener(
@@ -186,11 +228,15 @@ class Agent {
     this.overlay.querySelectorAll<HTMLButtonElement>("button[data-speed]").forEach(b => {
       b.classList.toggle("on", Number(b.dataset.speed) === i);
     });
-    try {
-      settings.update("general", "gameSpeed", SPEEDS[i].game);
-    } catch {
-      // settings may not be ready yet
-    }
+  }
+
+  private setGameSpeed(i: number) {
+    localStorage.setItem("praiGameSpeed", String(i));
+    this.overlay.querySelectorAll<HTMLButtonElement>("button[data-gspeed]").forEach(b => {
+      b.classList.toggle("on", Number(b.dataset.gspeed) === i);
+    });
+    // Set in memory only: values above TURBO are not valid in the game's own settings menu, so don't save them.
+    (settings.general as any).gameSpeed = GAME_SPEEDS[i].value;
   }
 
   private toggleAuto() {
@@ -530,7 +576,9 @@ class Agent {
     await this.think();
     h.processInput(Button.ACTION); // open the option menu for this slot
     await wait(Math.max(60, SPEEDS[this.speed].think / 3));
-    if ((ui.getHandler() as any).optionsMode) {
+    // On a slow machine the option menu can open late; wait for it instead of leaving it open.
+    await waitFor(() => (ui.getHandler() as any).optionsMode || ui.mode !== UiMode.PARTY, 3000).catch(() => {});
+    if (ui.mode === UiMode.PARTY && (ui.getHandler() as any).optionsMode) {
       (ui.getHandler() as any).processInput(Button.ACTION); // top option: send out / apply / release
     }
   }
@@ -603,7 +651,8 @@ function detectDecision(): Decision | null {
     if (phaseName === "SwitchPhase") {
       return partyDecision("faint_switch", handler);
     }
-    if (phaseName === "SelectModifierPhase") {
+    if (phaseName === "SelectModifierPhase" || phaseName === "MysteryEncounterPhase") {
+      // Mystery encounters also ask "which Pokémon?" through the party screen.
       return partyDecision("item_target", handler);
     }
     if (handler.partyUiMode === PartyUiMode.RELEASE) {

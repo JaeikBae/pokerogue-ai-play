@@ -6,7 +6,8 @@ the AI's reason.
 
 Play: https://jaeikbae.github.io/pokerogue-ai-play/
 
-- Controls: 새 게임 (new run), ⏭ 한 단계 (one decision), ▶ 자동 (auto), speed 1x-max, sound on/off.
+- Controls: 새 게임 (new run), ⏭ 한 단계 (one decision), ▶ 자동 (auto), AI speed 1x-max, game speed 1x-10x
+  (`?praiGameSpeed=5` in the URL), sound on/off.
 - The current AI is a rule-based baseline. A small trained language model that runs in your browser
   (WebGPU) is in progress.
 
